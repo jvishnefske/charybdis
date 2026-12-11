@@ -1,5 +1,8 @@
 //! The charybdis command line, as a library so every command is testable.
 
+pub mod ledger;
+pub mod out;
+
 use charybdis_frontend::project;
 use charybdis_ir::{print, Diagnostic, Program};
 use std::fmt::Write;
@@ -16,6 +19,11 @@ a single .c file.
 Commands:
   check-regular <project>   report every construct outside the Scylla subset
   emit <project>            print the linked whole program as one C file
+  regularize <project> -o <dir> [--partial]
+                            rewrite into the subset and write the output
+                            project (C file, runtime, Scylla invocation)
+  ledger <corpus> --ledger <file> [--scylla] [--update]
+                            run the differential ledger over a corpus
   compdb <make-n-log>       turn `make -n` output into compile_commands.json
   version                   print the version
 ";
@@ -23,14 +31,44 @@ Commands:
 /// Parsed command line: positional arguments and compiler flags after `--`.
 struct Args {
     pos: Vec<String>,
+    /// `-x` / `--name` options with their value, if they take one.
+    opts: Vec<(String, Option<String>)>,
     flags: Vec<String>,
 }
 
+/// Options that take a value.
+const VALUED: &[&str] = &["-o", "--ledger"];
+
 fn parse(args: &[String]) -> Args {
     let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let mut pos = Vec::new();
+    let mut opts = Vec::new();
+    let mut it = args[..split].iter();
+    while let Some(a) = it.next() {
+        if VALUED.contains(&a.as_str()) {
+            opts.push((a.clone(), it.next().cloned()));
+        } else if a.starts_with('-') {
+            opts.push((a.clone(), None));
+        } else {
+            pos.push(a.clone());
+        }
+    }
     Args {
-        pos: args[..split].to_vec(),
+        pos,
+        opts,
         flags: args.get(split + 1..).unwrap_or(&[]).to_vec(),
+    }
+}
+
+impl Args {
+    fn has(&self, name: &str) -> bool {
+        self.opts.iter().any(|(n, _)| n == name)
+    }
+    fn opt(&self, name: &str) -> Option<&str> {
+        self.opts
+            .iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, v)| v.as_deref())
     }
 }
 
@@ -78,6 +116,62 @@ fn command(a: &Args, out: &mut String) -> Result<u8, String> {
             }
             out.push_str(&print::program(&program));
             Ok(0)
+        }
+        (Some("regularize"), Some(path)) => {
+            let dir = a
+                .opt("-o")
+                .ok_or("regularize needs `-o <output directory>`")?;
+            let (mut program, diags) = load(path, &a.flags)?;
+            if !diags.is_empty() {
+                report(&diags, out);
+                return Ok(1);
+            }
+            let rep = charybdis_passes::pipeline::regularize(&mut program);
+            report(&rep.remaining, out);
+            if !rep.remaining.is_empty() && !a.has("--partial") {
+                writeln!(
+                    out,
+                    "not regular: {} finding(s) left; nothing written (use --partial to write the C anyway)",
+                    rep.remaining.len()
+                )
+                .unwrap();
+                return Ok(1);
+            }
+            let module = out::write_project(&program, rep.uses_runtime, &PathBuf::from(dir))?;
+            writeln!(out, "wrote {dir}/{module}.c").unwrap();
+            if !rep.state_globals.is_empty() {
+                writeln!(
+                    out,
+                    "globals moved into cb_state: {}",
+                    rep.state_globals.join(", ")
+                )
+                .unwrap();
+            }
+            if !rep.removed.is_empty() {
+                writeln!(
+                    out,
+                    "unreachable symbols removed: {}",
+                    rep.removed.join(", ")
+                )
+                .unwrap();
+            }
+            Ok(u8::from(!rep.remaining.is_empty()))
+        }
+        (Some("ledger"), Some(corpus)) => {
+            let file = a.opt("--ledger").ok_or("ledger needs `--ledger <file>`")?;
+            let work =
+                std::env::temp_dir().join(format!("charybdis-ledger-{}", std::process::id()));
+            let res = ledger::check(
+                &PathBuf::from(corpus),
+                &PathBuf::from(file),
+                &work,
+                a.has("--scylla"),
+                a.has("--update"),
+            );
+            let _ = std::fs::remove_dir_all(&work);
+            let (text, ok) = res?;
+            out.push_str(&text);
+            Ok(u8::from(!ok))
         }
         (Some("compdb"), Some(log)) => {
             let text = std::fs::read_to_string(log).map_err(|e| format!("{log}: {e}"))?;

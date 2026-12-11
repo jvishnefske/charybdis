@@ -175,6 +175,14 @@ impl Checker<'_> {
                 format!("global `{g}` is modified; Scylla emits globals as constants"),
             );
         }
+        if !lvalue_shape_ok(lhs) {
+            self.err(
+                "R-ASSIGN-LVALUE",
+                &lhs.loc,
+                "assignment target is not a shape Scylla's mutability inference handles \
+                 (`x`, `*p`, `a[i]`, `x.f`, `p->f`, `a[i].f`)",
+            );
+        }
         if lhs.has_side_effects() {
             self.err(
                 "R-LVALUE-EFFECT",
@@ -185,10 +193,10 @@ impl Checker<'_> {
     }
 
     fn sizeof_ok(&mut self, t: &QType, loc: &Loc) {
-        if self.p.int_info(t).is_none()
-            && !matches!(self.p.resolve(t).ty, Type::Float | Type::Double)
-        {
-            self.err("R-SIZEOF", loc, "`sizeof` of a non-arithmetic type");
+        // Scylla computes the size from an integer width only
+        // (`bytes_of_width` fails on anything else, floating point included).
+        if self.p.int_info(t).is_none() {
+            self.err("R-SIZEOF", loc, "`sizeof` of a non-integer type");
         }
     }
 
@@ -292,6 +300,14 @@ impl Checker<'_> {
             | CastKind::Float
             | CastKind::NoOp => {}
             CastKind::ArrayDecay => {
+                // Reading `x.f[i]` never gets here (see the `Index` case).
+                if matches!(inner.strip_implicit().kind, ExprKind::Member { .. }) {
+                    self.err(
+                        "R-FIELD-ARRAY",
+                        &e.loc,
+                        "array field used as a pointer (Scylla emits it without a borrow)",
+                    );
+                }
                 if let Some(g) = root_global(inner) {
                     let konst = matches!(&self.p.resolve(&e.ty).ty, Type::Pointer(t) if t.konst);
                     if !konst {
@@ -450,6 +466,37 @@ impl Checker<'_> {
         }
     }
 
+    /// R-CALL-OPERAND: a call that passes a pointer to mutable data must sit
+    /// where KaRaMeL's mutability inference looks at it: as a statement, a
+    /// whole initializer or assigned value, or an operand of a comparison.
+    /// Elsewhere (measured: operand of `+`) the argument is borrowed
+    /// immutably and rustc rejects the call.
+    fn nested_calls(&mut self, e: &Expr, allowed: bool) {
+        if !allowed && mut_ptr_call(self.p, e) {
+            self.err(
+                "R-CALL-OPERAND",
+                &e.loc,
+                "call with a pointer-to-mutable argument inside a larger expression",
+            );
+        }
+        match &e.kind {
+            ExprKind::Cast {
+                implicit: true,
+                expr,
+                ..
+            } => self.nested_calls(expr, allowed),
+            ExprKind::Assign { lhs, rhs, .. } => {
+                self.nested_calls(lhs, false);
+                self.nested_calls(rhs, allowed);
+            }
+            ExprKind::Binary(op, a, b) if op.is_comparison() => {
+                self.nested_calls(a, true);
+                self.nested_calls(b, true);
+            }
+            _ => e.for_each_child(|c| self.nested_calls(c, false)),
+        }
+    }
+
     /// An initializer: like a value, but a bare function name is allowed
     /// (Scylla's `int (*f)() = g;` case in `translate_vardecl`).
     fn init(&mut self, e: &Expr) {
@@ -570,7 +617,12 @@ impl Checker<'_> {
         match &d.init {
             Some(i) => self.init(i),
             None => {
-                if matches!(self.p.resolve(&d.ty).ty, Type::Record { .. }) {
+                // A struct, or an array (of arrays) of structs.
+                let mut t = self.p.resolve(&d.ty);
+                while let Type::Array(elem, _) = &t.ty {
+                    t = self.p.resolve(elem);
+                }
+                if matches!(t.ty, Type::Record { .. }) {
                     self.err(
                         "R-UNINIT-AGG",
                         &d.loc,
@@ -582,6 +634,8 @@ impl Checker<'_> {
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        let top = matches!(s.kind, StmtKind::Expr(_) | StmtKind::Decl(_));
+        s.for_each_expr(|e| self.nested_calls(e, top));
         match &s.kind {
             StmtKind::Compound(ss) => ss.iter().for_each(|c| self.stmt(c)),
             StmtKind::Decl(ds) => ds.iter().for_each(|d| self.decl(d)),
@@ -611,6 +665,13 @@ impl Checker<'_> {
                 }
                 if let Some(i) = inc {
                     self.expr(i, Ctx::Stmt);
+                    if crate::loops::has_continue(body) {
+                        self.err(
+                            "R-FOR-CONTINUE",
+                            &s.loc,
+                            "`continue` in a `for` loop with an increment (Scylla's loop would skip the increment)",
+                        );
+                    }
                 }
                 self.stmt(body);
             }
@@ -744,6 +805,107 @@ fn regular_seq(ss: &[&Stmt], terminal: bool) -> bool {
     }
 }
 
+/// A variable, possibly decayed from an array to a pointer.
+fn atom(e: &Expr) -> bool {
+    match &e.strip_implicit().kind {
+        ExprKind::Ref { kind, .. } => *kind != RefKind::Func,
+        _ => false,
+    }
+}
+
+/// `x`, `x[i]` or `*x` for a variable `x`: one object reached in one step.
+fn atom_place(e: &Expr) -> bool {
+    match &e.strip_implicit().kind {
+        ExprKind::Index(b, _) | ExprKind::Unary(UnOp::Deref, b) => atom(b),
+        _ => atom(e),
+    }
+}
+
+/// The assignment targets KaRaMeL's mutability inference has a case for
+/// (karamel/lib/OptimizeMiniRust.ml, `infer_expr`, the `Assign` cases;
+/// everything else fails with "TODO: unknown assignment").
+pub fn lvalue_shape_ok(lhs: &Expr) -> bool {
+    match &lhs.strip_implicit().kind {
+        ExprKind::Ref { .. } => true,
+        ExprKind::Unary(UnOp::Deref, p) => atom(p),
+        ExprKind::Member { base, arrow, .. } => {
+            if *arrow {
+                atom(base)
+            } else {
+                atom_place(base)
+            }
+        }
+        // Not `x.f[i]` / `p->f[i]`: KaRaMeL has a case for it, but it marks
+        // only the field mutable, not `x` or `p`, and rustc rejects the
+        // result (E0594/E0596) unless something else made them mutable.
+        ExprKind::Index(b, _) => atom(b),
+        _ => false,
+    }
+}
+
+/// True when `e` breaks one of the side-effect rules (R-INCDEC-VALUE,
+/// R-ASSIGN-VALUE, R-LVALUE-EFFECT). `stmt` says whether the value of `e`
+/// is discarded (expression statement, `for` increment).
+pub fn effects_irregular(p: &Program, e: &Expr, stmt: bool) -> bool {
+    let mut c = Checker {
+        p,
+        diags: Vec::new(),
+        user_typedefs: BTreeSet::new(),
+        typedefd_tags: BTreeSet::new(),
+    };
+    c.expr(e, if stmt { Ctx::Stmt } else { Ctx::Value });
+    c.nested_calls(e, stmt);
+    c.effect_findings()
+}
+
+/// Like [`effects_irregular`] for an initializer (where a call may be the
+/// whole value).
+pub fn init_irregular(p: &Program, e: &Expr) -> bool {
+    let mut c = Checker {
+        p,
+        diags: Vec::new(),
+        user_typedefs: BTreeSet::new(),
+        typedefd_tags: BTreeSet::new(),
+    };
+    c.expr(e, Ctx::Value);
+    c.nested_calls(e, true);
+    c.effect_findings()
+}
+
+/// True when `e` is a call that passes a pointer to mutable data.
+pub fn mut_ptr_call(p: &Program, e: &Expr) -> bool {
+    let mutable = |t: &QType| matches!(&p.resolve(t).ty, Type::Pointer(t) if !t.konst);
+    let ExprKind::Call(callee, args) = &e.kind else {
+        return false;
+    };
+    // The callee's parameter types decide; the argument's own type is the
+    // fallback (unknown callee, variadic tail).
+    let params = match &callee.strip_implicit().kind {
+        ExprKind::Ref {
+            name,
+            kind: RefKind::Func,
+        } => p.function(name).map(|f| &f.params),
+        _ => None,
+    };
+    args.iter()
+        .enumerate()
+        .any(|(i, a)| match params.and_then(|ps| ps.get(i)) {
+            Some(prm) => mutable(&prm.ty),
+            None => mutable(&a.ty),
+        })
+}
+
+impl Checker<'_> {
+    fn effect_findings(&self) -> bool {
+        self.diags.iter().any(|d| {
+            matches!(
+                d.rule.as_str(),
+                "R-INCDEC-VALUE" | "R-ASSIGN-VALUE" | "R-LVALUE-EFFECT" | "R-CALL-OPERAND"
+            )
+        })
+    }
+}
+
 /// Checks a linked program against the regular subset. An empty result
 /// means the program is regular. Results are sorted and deduplicated.
 pub fn check(p: &Program) -> Vec<Diagnostic> {
@@ -776,6 +938,13 @@ pub fn check(p: &Program) -> Vec<Diagnostic> {
             c.ty(&prm.ty, &f.loc, false);
         }
         c.stmt(f.body.as_ref().unwrap());
+        if crate::loops::main_falls_off(f) {
+            c.err(
+                "R-MAIN-RETURN",
+                &f.loc,
+                "`main` can fall off its end; Scylla types that as returning nothing",
+            );
+        }
     }
     c.diags.sort();
     c.diags.dedup();

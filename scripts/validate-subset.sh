@@ -4,7 +4,8 @@
 # corpus/subset/scylla-outcomes.txt. Needs the e2e shell:
 #   nix develop .#e2e -c ./scripts/validate-subset.sh
 #
-# Outcomes: ok (Rust returns 0), scylla-reject, rustc-reject, wrong:<exit>.
+# Outcomes: ok (Rust returns 0), scylla-reject, rustc-reject, wrong:<exit>,
+# wrong:hang (the Rust did not finish in 10 s).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -31,9 +32,15 @@ outcome() {
   if ! rustc -A warnings "$d/$name.rs" -o "$d/$name.exe" > "$d/rustc.log" 2>&1; then
     echo rustc-reject; return
   fi
-  "$d/$name.exe" > /dev/null 2>&1
+  timeout 10 "$d/$name.exe" > /dev/null 2>&1
   local rc=$?
-  if [ $rc -eq 0 ]; then echo ok; else echo "wrong:$rc"; fi
+  if [ $rc -eq 0 ]; then
+    echo ok
+  elif [ $rc -eq 124 ]; then
+    echo wrong:hang
+  else
+    echo "wrong:$rc"
+  fi
 }
 
 {
