@@ -30,7 +30,11 @@ pub fn dump_ast(unit: &Unit) -> Result<String, String> {
         .map_err(|e| format!("cannot run {}: {e}", clang()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let first: Vec<&str> = err.lines().filter(|l| l.contains("error")).take(5).collect();
+        let first: Vec<&str> = err
+            .lines()
+            .filter(|l| l.contains("error"))
+            .take(5)
+            .collect();
         return Err(format!(
             "{}: clang failed:\n{}",
             unit.file.display(),
@@ -42,15 +46,17 @@ pub fn dump_ast(unit: &Unit) -> Result<String, String> {
 
 /// The spelling of each system header that project files include directly,
 /// recovered from the `#include <...>` lines of those files.
-fn include_names(pairs: &[(String, String)]) -> Vec<String> {
+fn include_names(user_files: &[String], system_headers: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (user, sys) in pairs {
+    for user in user_files {
         let Ok(text) = std::fs::read_to_string(user) else {
             continue;
         };
         for line in text.lines() {
             let t = line.trim_start();
-            let Some(rest) = t.strip_prefix('#') else { continue };
+            let Some(rest) = t.strip_prefix('#') else {
+                continue;
+            };
             let Some(rest) = rest.trim_start().strip_prefix("include") else {
                 continue;
             };
@@ -59,7 +65,9 @@ fn include_names(pairs: &[(String, String)]) -> Vec<String> {
                 Some(n) => n,
                 None => continue,
             };
-            if sys.ends_with(&format!("/{name}")) && !out.iter().any(|o| o == name) {
+            let suffix = format!("/{name}");
+            if system_headers.iter().any(|s| s.ends_with(&suffix)) && !out.iter().any(|o| o == name)
+            {
                 out.push(name.to_string());
             }
         }
@@ -84,28 +92,48 @@ pub fn load(project: &Project) -> Result<(Program, Vec<Diagnostic>), String> {
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or_else(|_| Err("clang thread panicked".into())))
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("clang thread panicked".into()))
+            })
             .collect()
     });
     let mut tus = Vec::new();
-    let mut pairs = Vec::new();
+    let mut user_files: Vec<String> = Vec::new();
+    let mut system_headers: Vec<String> = Vec::new();
     for (i, (u, json)) in project.units.iter().zip(jsons).enumerate() {
         let dir = u.dir.clone();
         let is_user = |f: &str| {
             let p = std::path::Path::new(f);
-            let abs = if p.is_absolute() { p.to_path_buf() } else { dir.join(p) };
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                dir.join(p)
+            };
             let abs = abs.canonicalize().unwrap_or(abs);
             abs.starts_with(&root)
         };
-        let mut tu = import::import_tu(&json?, &u.file.to_string_lossy(), i, &is_user)?;
-        for (user, sys) in tu.direct_includes.drain(..) {
-            let p = std::path::Path::new(&user);
-            let abs = if p.is_absolute() { p.to_path_buf() } else { dir.join(p) };
-            pairs.push((abs.to_string_lossy().into_owned(), sys));
+        let tu = import::import_tu(&json?, &u.file.to_string_lossy(), i, &is_user)?;
+        for user in &tu.user_files {
+            let p = std::path::Path::new(user);
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                dir.join(p)
+            };
+            let abs = abs.to_string_lossy().into_owned();
+            if !user_files.contains(&abs) {
+                user_files.push(abs);
+            }
+        }
+        for s in &tu.system_headers {
+            if !system_headers.contains(s) {
+                system_headers.push(s.clone());
+            }
         }
         tus.push(tu);
     }
     let (mut program, diags) = link::link(&project.name, tus);
-    program.includes = include_names(&pairs);
+    program.includes = include_names(&user_files, &system_headers);
     Ok((program, diags))
 }

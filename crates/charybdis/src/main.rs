@@ -1,20 +1,11 @@
 //! Command line entry point for charybdis.
 
-/// The banner printed until the first subcommands land.
-fn banner() -> String {
-    format!("charybdis {}", env!("CARGO_PKG_VERSION"))
-}
+use std::process::ExitCode;
 
-fn main() {
-    println!("{}", banner());
-}
-
-#[cfg(test)]
-mod tests {
-    use super::banner;
-
-    #[test]
-    fn banner_names_the_tool_and_version() {
-        assert_eq!(banner(), format!("charybdis {}", env!("CARGO_PKG_VERSION")));
-    }
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (code, out, err) = charybdis::run(&args);
+    print!("{out}");
+    eprint!("{err}");
+    ExitCode::from(code)
 }

@@ -5,7 +5,7 @@
 //! every implicit conversion is an explicit [`ExprKind::Cast`] node flagged
 //! `implicit`. Each node keeps its source location for diagnostics.
 
-use crate::types::QType;
+use crate::types::{QType, Type};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -879,7 +879,9 @@ impl Program {
         let mut cur = t.clone();
         for _ in 0..64 {
             let Type::Named(n) = &cur.ty else { break };
-            let Some(next) = self.typedefs.get(n) else { break };
+            let Some(next) = self.typedefs.get(n) else {
+                break;
+            };
             let mut next = next.clone();
             next.konst |= cur.konst;
             next.volatile |= cur.volatile;

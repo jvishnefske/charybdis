@@ -9,3 +9,8 @@ rust-version.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+charybdis-ir = { path = "../charybdis-ir" }
+charybdis-frontend = { path = "../charybdis-frontend" }
+charybdis-passes = { path = "../charybdis-passes" }

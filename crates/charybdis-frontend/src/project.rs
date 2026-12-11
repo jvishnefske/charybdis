@@ -114,7 +114,11 @@ pub fn parse_flags(args: &[String]) -> Vec<String> {
 
 fn absolute(dir: &Path, f: &str) -> PathBuf {
     let p = Path::new(f);
-    let joined = if p.is_absolute() { p.to_path_buf() } else { dir.join(p) };
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        dir.join(p)
+    };
     joined.canonicalize().unwrap_or(joined)
 }
 
@@ -167,7 +171,9 @@ pub fn from_compile_commands(path: &Path, root: Option<&Path>) -> Result<Project
 /// Every `.c` file under `dir` (recursively), compiled with `flags` plus
 /// `-I dir`.
 pub fn from_dir(dir: &Path, flags: &[String]) -> Result<Project, String> {
-    let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let root = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut files = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(d) = stack.pop() {
@@ -268,7 +274,11 @@ pub fn from_make_dry_run(text: &str, cwd: &Path) -> Vec<Unit> {
                 continue;
             }
             let dir = dirs.last().unwrap().clone();
-            for w in words.iter().skip(1).filter(|w| is_source(w) && !w.starts_with('-')) {
+            for w in words
+                .iter()
+                .skip(1)
+                .filter(|w| is_source(w) && !w.starts_with('-'))
+            {
                 units.push(Unit {
                     file: absolute(&dir, w),
                     dir: dir.clone(),
@@ -320,8 +330,22 @@ mod tests {
     #[test]
     fn parse_flags_keeps_only_what_affects_parsing() {
         let args = s(&[
-            "gcc", "-O2", "-Iinc", "-I", "inc2", "-DX=1", "-std=c11", "-Wall", "-c", "a.c", "-o",
-            "a.o", "-MD", "-MF", "a.d", "-fno-common",
+            "gcc",
+            "-O2",
+            "-Iinc",
+            "-I",
+            "inc2",
+            "-DX=1",
+            "-std=c11",
+            "-Wall",
+            "-c",
+            "a.c",
+            "-o",
+            "a.o",
+            "-MD",
+            "-MF",
+            "a.d",
+            "-fno-common",
         ]);
         assert_eq!(
             parse_flags(&args),
@@ -338,7 +362,10 @@ mod tests {
                    make: Leaving directory '/p/sub'\n\
                    clang -c top.c\n";
         let u = from_make_dry_run(log, Path::new("/p"));
-        let files: Vec<String> = u.iter().map(|u| u.file.to_string_lossy().into_owned()).collect();
+        let files: Vec<String> = u
+            .iter()
+            .map(|u| u.file.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(files, ["/p/sub/a.c", "/p/sub/b.c", "/p/top.c"]);
         assert_eq!(u[0].flags, s(&["-Iinc"]));
         assert_eq!(u[1].flags, s(&["-DY"]));
