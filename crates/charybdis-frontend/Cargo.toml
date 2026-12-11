@@ -1,0 +1,16 @@
+[package]
+name = "charybdis-frontend"
+description = "Whole-project C front end for charybdis: clang AST import and cross-TU linking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+charybdis-ir = { path = "../charybdis-ir" }
+serde = { workspace = true }
+serde_json = { workspace = true }

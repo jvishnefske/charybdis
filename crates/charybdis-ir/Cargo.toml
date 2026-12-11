@@ -1,0 +1,16 @@
+[package]
+name = "charybdis-ir"
+description = "Whole-program C IR, type model and C printer for charybdis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = { workspace = true }
