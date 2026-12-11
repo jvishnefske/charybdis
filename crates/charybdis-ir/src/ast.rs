@@ -871,3 +871,53 @@ impl fmt::Display for Diagnostic {
         write!(f, "{file}:{line}:{col}: [{}] {}", self.rule, self.message)
     }
 }
+
+impl Program {
+    /// Expands typedef names at the top level until a non-typedef type is
+    /// reached. Qualifiers accumulate. Unknown names are returned as they are.
+    pub fn resolve(&self, t: &QType) -> QType {
+        let mut cur = t.clone();
+        for _ in 0..64 {
+            let Type::Named(n) = &cur.ty else { break };
+            let Some(next) = self.typedefs.get(n) else { break };
+            let mut next = next.clone();
+            next.konst |= cur.konst;
+            next.volatile |= cur.volatile;
+            cur = next;
+        }
+        cur
+    }
+
+    /// Width in bits and signedness of an integer-like type (integers,
+    /// `char`, `_Bool`, enums), after typedef resolution.
+    pub fn int_info(&self, t: &QType) -> Option<(u32, bool)> {
+        match self.resolve(t).ty {
+            Type::Bool => Some((8, false)),
+            Type::Char => Some((8, true)),
+            Type::Int { signed, rank } => Some((rank.bits(), signed)),
+            Type::Enum(tag) => {
+                let neg = self
+                    .enum_def(&tag)
+                    .is_some_and(|e| e.constants.iter().any(|(_, v)| *v < 0));
+                Some((32, neg))
+            }
+            _ => None,
+        }
+    }
+
+    /// The enum tag behind `t`, if it is an enumeration type.
+    pub fn enum_tag(&self, t: &QType) -> Option<String> {
+        match self.resolve(t).ty {
+            Type::Enum(tag) => Some(tag),
+            _ => None,
+        }
+    }
+
+    /// The enum that declares constant `name`.
+    pub fn enum_of_constant(&self, name: &str) -> Option<&EnumDef> {
+        self.types.iter().find_map(|t| match t {
+            TypeDecl::Enum(e) if e.constants.iter().any(|(n, _)| n == name) => Some(e),
+            _ => None,
+        })
+    }
+}
