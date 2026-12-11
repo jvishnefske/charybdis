@@ -1,0 +1,261 @@
+# Subset samples for `charybdis check-regular`.
+#
+# Each sample starts with a header line:
+#   === accept <name>
+#   === reject <RULE> <name>
+# and is a complete C file whose entry point `_main` returns 0 when compiled
+# as C (the convention of Scylla's own unit tests).
+#
+# crates/charybdis/tests/subset.rs runs the checker on every sample.
+# scripts/validate-subset.sh runs real Scylla and rustc on every sample and
+# records what happened in scylla-outcomes.txt.
+=== accept wrap
+#include <stdint.h>
+int _main(void) {
+  uint32_t a = 0xffffffffu;
+  uint32_t b = a + 2u;
+  uint64_t m = (uint64_t)a * (uint64_t)a;
+  int32_t neg = -7;
+  int32_t q = neg / 2;
+  int32_t r = neg % 2;
+  uint32_t sh = 1u << 31;
+  int32_t sr = neg >> 1;
+  if (b == 1u && m == 0xfffffffe00000001ull && q == -3 && r == -1 && sh == 0x80000000u && sr == -4) {
+    return 0;
+  }
+  return 1;
+}
+=== accept explicit_promotion
+#include <stdint.h>
+int _main(void) {
+  uint8_t x = 1;
+  int y = ~(int)x;
+  int z = -(int)x;
+  return y + 2 + z + 1;
+}
+=== accept struct_pointer
+#include <stdint.h>
+typedef struct state_s state;
+struct state_s { int counter; uint32_t tab[4]; };
+static void bump(state *g) { g->counter = g->counter + 1; g->tab[1] = g->tab[1] + 2u; }
+static int get(const state *g) { return g->counter + (int)g->tab[1]; }
+int _main(void) {
+  state g = { 0, { 0u, 0u, 0u, 0u } };
+  bump(&g);
+  bump(&g);
+  return get(&g) - 6;
+}
+=== accept arrays_loops
+#include <stdint.h>
+typedef struct { int x; int y; } pt;
+static int area(const pt *a) { return (a[1].x - a[0].x) * (a[1].y - a[0].y); }
+int _main(void) {
+  pt ps[2] = { { 0, 0 }, { 2, 3 } };
+  int r = 0;
+  int i = 0;
+  while (i < 10) {
+    if (i == 3) { break; }
+    i++;
+  }
+  do { r += i; } while (r < 5);
+  int m[2][2] = { { 1, 2 }, { 3, 4 } };
+  if (area(ps) == 6 && r == 6 && m[1][0] == 3) { return 0; }
+  return 1;
+}
+=== accept const_globals
+#include <stdint.h>
+static const uint32_t K[2] = { 5u, 6u };
+static uint32_t base = 1u;
+int _main(void) {
+  uint32_t s = 0u;
+  s = s + K[1] + base;
+  return (int)s - 7;
+}
+=== accept enum_switch
+typedef enum { A, B, C } e;
+static int f(e v) {
+  switch (v) {
+    case A: { return 1; }
+    case B: { int t = 2; return t; }
+    default: { return 3; }
+  }
+}
+static int g(int v) {
+  int r = 0;
+  switch (v) {
+    case 0: r = 1; break;
+    case 1:
+    case 2: r = 2; break;
+    default: r = 3; break;
+  }
+  return r;
+}
+int _main(void) {
+  if (f(B) == 2 && f(C) == 3 && g(2) == 2 && g(7) == 3) { return 0; }
+  return 1;
+}
+=== accept out_params
+static void swap(int *a, int *b) { int t = *a; *a = *b; *b = t; }
+int _main(void) {
+  int x = 1;
+  int y = 2;
+  swap(&x, &y);
+  return x - 2 + y - 1;
+}
+=== accept slice_sum
+#include <stdint.h>
+static uint32_t sum(const uint32_t *a, uint32_t n) {
+  uint32_t s = 0u;
+  for (uint32_t i = 0u; i < n; i++) { s += a[i]; }
+  return s;
+}
+static void fill(uint8_t *p, uint32_t n, uint8_t v) {
+  for (uint32_t i = 0u; i < n; i++) { p[i] = v; }
+}
+int _main(void) {
+  uint32_t a[4] = { 1u, 2u, 3u, 4u };
+  uint8_t b[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  fill(b, 8u, 3);
+  return (int)sum(a, 4u) - 10 + (int)b[7] - 3;
+}
+=== accept cond_compare
+int _main(void) {
+  int x = 2;
+  int y = x != 0 ? 0 : 1;
+  return y;
+}
+=== accept assign_operand
+int _main(void) { int a = 1; int b = 5; if ((b = a - 1) != 0) { return 1; } return b; }
+=== reject R-COND-BOOL cond_int
+int _main(void) {
+  int x = 2;
+  int y = x ? 0 : 1;
+  return y;
+}
+=== reject R-STRING string_literal
+int _main(void) { const char *s = "hi"; return s[0] - 104; }
+=== reject R-CHARLIT char_literal
+int _main(void) { int c = 'a'; return c - 97; }
+=== reject R-TAG-TYPEDEF struct_by_tag
+struct point { int x; int y; };
+int _main(void) { struct point p = { 1, 2 }; return p.x + p.y - 3; }
+=== reject R-GOTO forward_goto
+int _main(void) {
+  int r = 0;
+  int i;
+  for (i = 0; i < 10; i++) { if (i == 5) goto done; r += i; }
+done:
+  return r - 10;
+}
+=== reject R-SWITCH-FALLTHROUGH fallthrough
+int _main(void) {
+  int r = 0;
+  switch (r) { case 0: r = 1; case 1: r += 2; break; default: r = 9; break; }
+  return r - 3;
+}
+=== reject R-SWITCH-FALLTHROUGH nested_break
+int _main(void) {
+  int r = 0;
+  int n = 0;
+  while (n < 3) {
+    switch (n) {
+      case 1: { if (r == 1) { break; } r = 5; break; }
+      default: r = r + 1; break;
+    }
+    n++;
+  }
+  return r - 2;
+}
+=== reject R-SWITCH-DEFAULT no_default
+int _main(void) {
+  int r = 3;
+  switch (r) { case 0: r = 1; break; }
+  return r - 3;
+}
+=== reject R-GLOBAL-MUT mutable_global
+static int counter;
+static void bump(void) { counter = counter + 1; }
+int _main(void) { bump(); bump(); return counter - 2; }
+=== reject R-PROMO bitnot_narrow
+#include <stdint.h>
+int _main(void) { uint8_t x = 1; int y = ~x; return y == -2 ? 0 : 1; }
+=== reject R-NULL null_test
+static int f(int *p) { if (p == 0) { return 1; } return 0; }
+int _main(void) { return f(0) - 1; }
+=== reject R-UNION union_type
+union u { int i; unsigned int j; };
+int _main(void) { union u v; v.i = 0; return v.i; }
+=== reject R-BITFIELD bitfield
+typedef struct { unsigned int a : 3; unsigned int b : 5; } bf;
+int _main(void) { bf v = { 1u, 2u }; return (int)v.a - 1; }
+=== reject R-VARIADIC user_variadic
+static int first(int n, ...) { return n; }
+int _main(void) { return first(0, 1, 2); }
+=== reject R-EXTERN-FN libc_call
+#include <stdlib.h>
+int _main(void) { return abs(0); }
+=== reject R-UNARY-PLUS unary_plus
+int _main(void) { int x = 0; return +x; }
+=== reject R-INCDEC-VALUE postinc_value
+int _main(void) { int i = 0; int y = i++; return y; }
+=== reject R-ASSIGN-VALUE assign_in_condition
+int _main(void) { int a = 1; int b = 5; int c = (b = a - 1); return c + b; }
+=== reject R-PTR-CMP pointer_order
+int _main(void) { int a[2] = { 0, 0 }; int *p = a; int *q = a + 1; return p < q ? 0 : 1; }
+=== reject R-PTR-ARITH pointer_minus_int
+int _main(void) { int a[2] = { 0, 7 }; int *p = a + 1; int *q = p - 1; return q[0]; }
+=== reject R-INCDEC-TYPE pointer_decrement
+int _main(void) { int a[2] = { 0, 7 }; int *p = a + 1; p--; return p[0]; }
+=== reject R-STATIC-LOCAL static_local
+static int next(void) { static int n; n = n + 1; return n; }
+int _main(void) { next(); return next() - 2; }
+=== reject R-ZEROINIT partial_initializer
+typedef struct { int x; int y; } pt;
+int _main(void) { pt p = { 1 }; return p.y; }
+=== reject R-SIZEOF sizeof_struct
+typedef struct { int x; } s;
+int _main(void) { return (int)sizeof(s) - 4; }
+=== reject R-FNPTR-CALL call_through_pointer
+static int g(void) { return 0; }
+static int (*f)(void) = g;
+int _main(void) { return f(); }
+=== reject R-CASE-CONST negative_case
+int _main(void) {
+  int x = -1;
+  switch (x) { case -1: return 0; default: return 1; }
+}
+=== reject R-ENUM-ARITH enum_as_number
+typedef enum { A, B } e;
+int _main(void) { e v = B; return v + A - 1; }
+=== reject R-ENUM-VALUE negative_enum
+typedef enum { N = -1, Z = 0 } e;
+int _main(void) { e v = Z; return v == Z ? 0 : 1; }
+=== reject R-VOID-CAST void_cast
+int _main(void) { int x = 0; (void)x; return x; }
+=== reject R-UNINIT-AGG uninitialized_struct
+typedef struct { int x; int y; } pt;
+int _main(void) { pt p; p.x = 0; p.y = 0; return p.x + p.y; }
+=== reject R-GLOBAL-INIT uninitialized_global
+int g;
+int _main(void) { return g; }
+=== reject R-TYPE long_double
+int _main(void) { long double d = 0.0L; return (int)d; }
+=== reject R-LVALUE-EFFECT effectful_lvalue
+int _main(void) { int a[2] = { 0, 0 }; int i = 0; a[i++] += 1; return a[0] - 1 + a[1] + i - 1; }
+=== reject R-PTRCAST pointer_reinterpret
+#include <stdint.h>
+int _main(void) { uint32_t x = 0u; uint8_t *p = (uint8_t *)&x; return p[0]; }
+=== reject R-TYPEDEF array_typedef
+typedef int pair[2];
+int _main(void) { pair a = { 0, 0 }; return a[0]; }
+=== reject R-UNSUPPORTED statement_expression
+int _main(void) { int x = ({ 0; }); return x; }
+=== reject R-ANON-FIELD nested_member
+typedef struct { int a; struct { int b; } in; } outer;
+int _main(void) { outer o = { 0, { 0 } }; return o.a + o.in.b; }
+=== reject R-SWITCH-SHAPE statement_before_case
+int _main(void) {
+  int x = 0;
+  switch (x) { x = 5; case 0: break; default: break; }
+  return x;
+}

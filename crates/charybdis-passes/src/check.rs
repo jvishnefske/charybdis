@@ -1,0 +1,783 @@
+//! `check-regular`: the C subset Scylla translates faithfully, as code.
+//!
+//! Every rule is documented in docs/scylla-subset.md with the Scylla source
+//! location it is derived from. A program that passes is expected to be
+//! accepted by Scylla; rules marked "soundness" there reject programs Scylla
+//! accepts but translates with different behaviour.
+
+use crate::enums;
+use charybdis_ir::*;
+use std::collections::BTreeSet;
+
+/// Header that declares the charybdis runtime (I/O externals implemented
+/// once in C and once in Rust).
+pub const RT_HEADER: &str = "charybdis_rt.h";
+
+/// libc calls Scylla translates itself (ClangToAst.ml `is_memcpy` ...).
+const SPECIAL: &[&str] = &[
+    "memcpy",
+    "__builtin___memcpy_chk",
+    "memset",
+    "__builtin___memset_chk",
+    "malloc",
+    "calloc",
+    "free",
+    "exit",
+];
+
+const STDINT: &[&str] = &[
+    "size_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t",
+    "uint64_t",
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ctx {
+    /// Value discarded: expression statement, `for` increment.
+    Stmt,
+    /// Direct operand of a binary operator or an array index.
+    Operand,
+    /// Any other value position.
+    Value,
+}
+
+struct Checker<'a> {
+    p: &'a Program,
+    diags: Vec<Diagnostic>,
+    user_typedefs: BTreeSet<&'a str>,
+    typedefd_tags: BTreeSet<&'a str>,
+}
+
+fn is_call_to(e: &Expr, names: &[&str]) -> bool {
+    match &e.kind {
+        ExprKind::Call(c, _) => match &c.strip_implicit().kind {
+            ExprKind::Ref {
+                name,
+                kind: RefKind::Func,
+            } => names.contains(&name.as_str()),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The global variable an lvalue expression ultimately designates, if any.
+pub fn root_global(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Ref {
+            name,
+            kind: RefKind::Global,
+        } => Some(name),
+        ExprKind::Index(b, _) => root_global(b),
+        ExprKind::Member {
+            base, arrow: false, ..
+        } => root_global(base),
+        ExprKind::Cast {
+            kind: CastKind::ArrayDecay,
+            expr,
+            ..
+        } => root_global(expr),
+        _ => None,
+    }
+}
+
+impl Checker<'_> {
+    fn err(&mut self, rule: &str, loc: &Loc, msg: impl Into<String>) {
+        self.diags.push(Diagnostic::new(rule, loc, msg));
+    }
+
+    /// True when Scylla types `e` as a boolean: it does not convert the
+    /// condition of `?:` (ClangToAst.ml L1255), unlike `if` and loops.
+    fn boolish(&self, e: &Expr) -> bool {
+        let s = e.strip_implicit();
+        match &s.kind {
+            ExprKind::Binary(op, ..) => {
+                op.is_comparison() || matches!(op, BinOp::LAnd | BinOp::LOr)
+            }
+            ExprKind::Unary(UnOp::Not, _) => true,
+            _ => self.p.resolve(&s.ty).ty == Type::Bool,
+        }
+    }
+
+    fn is_ptr(&self, t: &QType) -> bool {
+        matches!(self.p.resolve(t).ty, Type::Pointer(_) | Type::Array(..))
+    }
+
+    fn ty(&mut self, t: &QType, loc: &Loc, void_ok: bool) {
+        match &t.ty {
+            Type::Void => {
+                if !void_ok {
+                    self.err("R-TYPE", loc, "`void` is only a return type or pointee");
+                }
+            }
+            Type::Bool | Type::Char | Type::Float | Type::Double => {}
+            Type::Int { signed, rank } => match (signed, rank) {
+                (true, IntRank::Char) => self.err(
+                    "R-TYPE",
+                    loc,
+                    "`signed char` is not translated (use `char` or `int8_t`)",
+                ),
+                (_, IntRank::Int128) => self.err("R-TYPE", loc, "`__int128` is not translated"),
+                _ => {}
+            },
+            Type::LongDouble => self.err("R-TYPE", loc, "`long double` is not translated"),
+            Type::Named(n) => {
+                if !self.user_typedefs.contains(n.as_str()) && !STDINT.contains(&n.as_str()) {
+                    self.err(
+                        "R-TYPE",
+                        loc,
+                        format!(
+                            "type `{n}` is neither a project typedef nor a fixed-width integer"
+                        ),
+                    );
+                }
+            }
+            Type::Record { union: true, tag } => {
+                self.err("R-UNION", loc, format!("union `{tag}` is not translated"))
+            }
+            Type::Record { tag, .. } | Type::Enum(tag) => {
+                if !self.typedefd_tags.contains(tag.as_str()) {
+                    self.err(
+                        "R-TAG-TYPEDEF",
+                        loc,
+                        format!("`{tag}` is used by tag but has no typedef naming it"),
+                    );
+                }
+            }
+            Type::Pointer(inner) => self.ty(inner, loc, true),
+            Type::Array(elem, n) => {
+                if n.is_none() {
+                    self.err("R-ARRAY-UNSIZED", loc, "array without a constant size");
+                }
+                self.ty(elem, loc, false);
+            }
+            Type::Func {
+                ret,
+                params,
+                variadic,
+            } => {
+                if *variadic {
+                    self.err("R-VARIADIC", loc, "variadic function type");
+                }
+                self.ty(ret, loc, true);
+                for prm in params {
+                    self.ty(prm, loc, false);
+                }
+            }
+            Type::Unknown(s) => self.err("R-TYPE", loc, format!("unsupported type `{s}`")),
+        }
+    }
+
+    fn written(&mut self, lhs: &Expr) {
+        if let Some(g) = root_global(lhs) {
+            self.err(
+                "R-GLOBAL-MUT",
+                &lhs.loc,
+                format!("global `{g}` is modified; Scylla emits globals as constants"),
+            );
+        }
+        if lhs.has_side_effects() {
+            self.err(
+                "R-LVALUE-EFFECT",
+                &lhs.loc,
+                "the modified lvalue has side effects and would be evaluated twice",
+            );
+        }
+    }
+
+    fn sizeof_ok(&mut self, t: &QType, loc: &Loc) {
+        if self.p.int_info(t).is_none()
+            && !matches!(self.p.resolve(t).ty, Type::Float | Type::Double)
+        {
+            self.err("R-SIZEOF", loc, "`sizeof` of a non-arithmetic type");
+        }
+    }
+
+    fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr]) {
+        let c = callee.strip_implicit();
+        let ExprKind::Ref {
+            name,
+            kind: RefKind::Func,
+        } = &c.kind
+        else {
+            self.err("R-FNPTR-CALL", &e.loc, "call through a function pointer");
+            self.expr(callee, Ctx::Value);
+            args.iter().for_each(|a| self.expr(a, Ctx::Value));
+            return;
+        };
+        let special = SPECIAL.contains(&name.as_str());
+        match self.p.function(name) {
+            Some(f) if f.body.is_some() => {}
+            Some(f) if f.loc.file.ends_with(RT_HEADER) => {}
+            _ if special => {}
+            Some(f) if f.variadic => self.err(
+                "R-VARIADIC",
+                &e.loc,
+                format!("call to variadic function `{name}`"),
+            ),
+            _ => self.err(
+                "R-EXTERN-FN",
+                &e.loc,
+                format!("`{name}` has no definition in the project and no Rust counterpart"),
+            ),
+        }
+        for a in args {
+            // `n * sizeof(T)` in memcpy/memset/malloc is matched syntactically
+            // by Scylla, whatever T is.
+            if special {
+                let mut skip = false;
+                a.walk(&mut |x| {
+                    skip |= matches!(x.kind, ExprKind::SizeofType(_) | ExprKind::SizeofExpr(_))
+                });
+                if skip {
+                    continue;
+                }
+            }
+            self.expr(a, Ctx::Value);
+        }
+    }
+
+    fn unary(&mut self, e: &Expr, op: UnOp, x: &Expr, ctx: Ctx) {
+        match op {
+            UnOp::Plus => self.err("R-UNARY-PLUS", &e.loc, "unary `+`"),
+            UnOp::Neg | UnOp::BitNot => {
+                if let ExprKind::Cast {
+                    kind: CastKind::Integral,
+                    implicit: true,
+                    expr: inner,
+                } = &x.kind
+                {
+                    if self.p.int_info(&inner.ty) != self.p.int_info(&x.ty) {
+                        self.err(
+                            "R-PROMO",
+                            &e.loc,
+                            "operand is promoted implicitly; Scylla applies the operator at the narrow type",
+                        );
+                    }
+                }
+            }
+            UnOp::AddrOf => {
+                if let Some(g) = root_global(x) {
+                    self.err(
+                        "R-GLOBAL-MUT",
+                        &e.loc,
+                        format!("address of global `{g}` is taken"),
+                    );
+                }
+            }
+            UnOp::Not | UnOp::Deref => {}
+            UnOp::PreInc | UnOp::PreDec | UnOp::PostInc | UnOp::PostDec => {
+                if ctx == Ctx::Value {
+                    self.err(
+                        "R-INCDEC-VALUE",
+                        &e.loc,
+                        "`++`/`--` used as a value outside a binary operator",
+                    );
+                }
+                let dec = matches!(op, UnOp::PreDec | UnOp::PostDec);
+                if self.p.int_info(&x.ty).is_none() && (dec || !self.is_ptr(&x.ty)) {
+                    self.err("R-INCDEC-TYPE", &e.loc, "`++`/`--` on a non-integer");
+                }
+                self.written(x);
+            }
+        }
+        self.expr(x, Ctx::Value);
+    }
+
+    fn cast(&mut self, e: &Expr, kind: CastKind, inner: &Expr, implicit: bool) {
+        match kind {
+            CastKind::Integral
+            | CastKind::IntToBool
+            | CastKind::IntToFloat
+            | CastKind::FloatToInt
+            | CastKind::Float
+            | CastKind::NoOp => {}
+            CastKind::ArrayDecay => {
+                if let Some(g) = root_global(inner) {
+                    let konst = matches!(&self.p.resolve(&e.ty).ty, Type::Pointer(t) if t.konst);
+                    if !konst {
+                        self.err(
+                            "R-GLOBAL-MUT",
+                            &e.loc,
+                            format!("global array `{g}` escapes as a mutable pointer"),
+                        );
+                    }
+                }
+            }
+            CastKind::NullToPtr | CastKind::PtrToBool => self.err(
+                "R-NULL",
+                &e.loc,
+                "null pointers are not modelled (Scylla erases null tests)",
+            ),
+            CastKind::PtrBitCast => {
+                let pointee = |t: &QType| match self.p.resolve(t).ty {
+                    Type::Pointer(inner) => Some(self.p.resolve(&inner).ty),
+                    _ => None,
+                };
+                if pointee(&e.ty) != pointee(&inner.ty) {
+                    self.err("R-PTRCAST", &e.loc, "cast between different pointer types");
+                }
+            }
+            CastKind::PtrToInt | CastKind::IntToPtr => {
+                self.err("R-PTRCAST", &e.loc, "cast between pointer and integer")
+            }
+            CastKind::ToVoid => self.err("R-VOID-CAST", &e.loc, "cast to `void`"),
+            CastKind::FuncDecay | CastKind::Other => {
+                self.err("R-CAST", &e.loc, "unsupported conversion")
+            }
+        }
+        if !implicit {
+            self.ty(&e.ty, &e.loc, true);
+        }
+        self.expr(inner, Ctx::Value);
+    }
+
+    fn expr(&mut self, e: &Expr, ctx: Ctx) {
+        match &e.kind {
+            ExprKind::IntLit(_) | ExprKind::FloatLit(_) => {}
+            ExprKind::CharLit(_) => self.err("R-CHARLIT", &e.loc, "character literal"),
+            ExprKind::StrLit(_) => self.err("R-STRING", &e.loc, "string literal"),
+            ExprKind::Ref { name, kind } => match kind {
+                RefKind::Func => self.err(
+                    "R-FNPTR",
+                    &e.loc,
+                    format!("function `{name}` used as a value"),
+                ),
+                RefKind::Global if self.p.global(name).is_none_or(|g| g.system || !g.defined) => {
+                    self.err(
+                        "R-EXTERN-GLOBAL",
+                        &e.loc,
+                        format!("global `{name}` is not defined in the project"),
+                    )
+                }
+                _ => {}
+            },
+            ExprKind::Unary(op, x) => self.unary(e, *op, x, ctx),
+            ExprKind::Binary(op, a, b) => {
+                let (pa, pb) = (self.is_ptr(&a.ty), self.is_ptr(&b.ty));
+                if pa || pb {
+                    match op {
+                        BinOp::Add if pa && !pb => {}
+                        BinOp::Comma | BinOp::LAnd | BinOp::LOr => {}
+                        o if o.is_comparison() => self.err(
+                            "R-PTR-CMP",
+                            &e.loc,
+                            "pointer comparison (Rust slices compare by content, and null tests are erased)",
+                        ),
+                        _ => self.err(
+                            "R-PTR-ARITH",
+                            &e.loc,
+                            "pointer arithmetic other than `pointer + integer`",
+                        ),
+                    }
+                }
+                self.expr(a, Ctx::Operand);
+                self.expr(b, Ctx::Operand);
+            }
+            ExprKind::Assign { op, lhs, rhs } => {
+                // Scylla returns the assigned value only for a plain `=` that
+                // is an operand of a binary operator (ClangToAst.ml L1097, L1128).
+                if ctx == Ctx::Value || (op.is_some() && ctx != Ctx::Stmt) {
+                    self.err("R-ASSIGN-VALUE", &e.loc, "assignment used as a value");
+                }
+                self.written(lhs);
+                if let Some(o) = op {
+                    if self.is_ptr(&lhs.ty) && *o != BinOp::Add {
+                        self.err("R-PTR-ARITH", &e.loc, "pointer arithmetic other than `+=`");
+                    }
+                }
+                self.expr(lhs, Ctx::Value);
+                // `a = b = c;` is translated as a chain.
+                let chain = op.is_none()
+                    && matches!(rhs.strip_implicit().kind, ExprKind::Assign { op: None, .. });
+                let rctx = if chain && ctx == Ctx::Stmt {
+                    Ctx::Stmt
+                } else {
+                    Ctx::Value
+                };
+                self.expr(rhs, rctx);
+            }
+            ExprKind::Cond(c, t, f) => {
+                if !self.boolish(c) {
+                    self.err(
+                        "R-COND-BOOL",
+                        &c.loc,
+                        "condition of `?:` must be a comparison or logical expression",
+                    );
+                }
+                self.expr(c, Ctx::Value);
+                self.expr(t, Ctx::Value);
+                self.expr(f, Ctx::Value);
+            }
+            ExprKind::Call(callee, args) => self.call(e, callee, args),
+            ExprKind::Cast {
+                kind,
+                expr,
+                implicit,
+            } => self.cast(e, *kind, expr, *implicit),
+            ExprKind::Index(b, i) => {
+                // Reading `global[i]` is fine: skip the decay check.
+                match &b.kind {
+                    ExprKind::Cast {
+                        kind: CastKind::ArrayDecay,
+                        expr,
+                        ..
+                    } => self.expr(expr, Ctx::Value),
+                    _ => self.expr(b, Ctx::Value),
+                }
+                self.expr(i, Ctx::Operand);
+            }
+            ExprKind::Member { base, .. } => self.expr(base, Ctx::Value),
+            ExprKind::SizeofType(t) => self.sizeof_ok(t, &e.loc),
+            ExprKind::SizeofExpr(x) => self.sizeof_ok(&x.ty, &e.loc),
+            ExprKind::InitList(es) => es.iter().for_each(|x| self.init(x)),
+            ExprKind::CompoundLit(init) => {
+                if matches!(self.p.resolve(&e.ty).ty, Type::Array(..)) {
+                    self.err("R-COMPOUND-LIT", &e.loc, "array compound literal");
+                }
+                self.ty(&e.ty, &e.loc, false);
+                self.init(init);
+            }
+            ExprKind::ZeroInit => self.err(
+                "R-ZEROINIT",
+                &e.loc,
+                "partial initializer: every field and element must be spelled out",
+            ),
+            ExprKind::Unsupported(k) => self.err(
+                "R-UNSUPPORTED",
+                &e.loc,
+                format!("unsupported expression: {k}"),
+            ),
+        }
+    }
+
+    /// An initializer: like a value, but a bare function name is allowed
+    /// (Scylla's `int (*f)() = g;` case in `translate_vardecl`).
+    fn init(&mut self, e: &Expr) {
+        match &e.strip_implicit().kind {
+            ExprKind::Ref {
+                kind: RefKind::Func,
+                ..
+            } => {}
+            _ => self.expr(e, Ctx::Value),
+        }
+    }
+
+    fn case_value(&mut self, v: &Expr) {
+        match &v.strip_implicit().kind {
+            ExprKind::IntLit(_)
+            | ExprKind::Ref {
+                kind: RefKind::EnumConst,
+                ..
+            } => {}
+            _ => self.err(
+                "R-CASE-CONST",
+                &v.loc,
+                "case label must be a non-negative integer literal or an enum constant",
+            ),
+        }
+    }
+
+    fn switch(&mut self, s: &Stmt, cond: &Expr, body: &Stmt) {
+        self.expr(cond, Ctx::Value);
+        let StmtKind::Compound(items) = &body.kind else {
+            return self.err("R-SWITCH-SHAPE", &s.loc, "switch body is not a block");
+        };
+        let mut groups: Vec<Vec<&Stmt>> = Vec::new();
+        let mut has_default = false;
+        let mut labels = BTreeSet::new();
+        for it in items {
+            let mut cur = it;
+            let mut is_label = false;
+            loop {
+                match &cur.kind {
+                    StmtKind::Case { value, body } => {
+                        self.case_value(value);
+                        if let ExprKind::Ref { name, .. } = &value.strip_implicit().kind {
+                            labels.insert(name.clone());
+                        }
+                        cur = body;
+                    }
+                    StmtKind::Default(body) => {
+                        has_default = true;
+                        cur = body;
+                    }
+                    _ => break,
+                }
+                is_label = true;
+            }
+            if is_label {
+                groups.push(vec![cur]);
+            } else if let Some(g) = groups.last_mut() {
+                g.push(cur);
+            } else {
+                self.err(
+                    "R-SWITCH-SHAPE",
+                    &it.loc,
+                    "statement before the first case label",
+                );
+            }
+        }
+        for g in &groups {
+            if !regular_seq(g, true) {
+                self.err(
+                    "R-SWITCH-FALLTHROUGH",
+                    &g[0].loc,
+                    "case group must end in `break` or `return` on every path, with no other `break`",
+                );
+            }
+            for st in g {
+                self.stmt(st);
+            }
+        }
+        if !has_default {
+            // Scylla's `match` panics on an unmatched value; C does nothing.
+            let c = cond.strip_implicit();
+            let def = match &c.kind {
+                ExprKind::Ref {
+                    name,
+                    kind: RefKind::EnumConst,
+                } => self.p.enum_of_constant(name),
+                _ => self.p.enum_tag(&c.ty).and_then(|t| self.p.enum_def(&t)),
+            };
+            let exhaustive =
+                def.is_some_and(|d| d.constants.iter().all(|(n, _)| labels.contains(n)));
+            if !exhaustive {
+                self.err(
+                    "R-SWITCH-DEFAULT",
+                    &s.loc,
+                    "switch without `default` (the Rust `match` would panic on other values)",
+                );
+            }
+        }
+    }
+
+    fn decl(&mut self, d: &VarDecl) {
+        match d.storage {
+            Storage::Static => self.err(
+                "R-STATIC-LOCAL",
+                &d.loc,
+                format!(
+                    "`static` local `{}` (Scylla would make it an ordinary local)",
+                    d.name
+                ),
+            ),
+            Storage::Extern => {
+                self.err("R-UNSUPPORTED", &d.loc, "block-scope `extern` declaration")
+            }
+            Storage::None => {}
+        }
+        self.ty(&d.ty, &d.loc, false);
+        match &d.init {
+            Some(i) => self.init(i),
+            None => {
+                if matches!(self.p.resolve(&d.ty).ty, Type::Record { .. }) {
+                    self.err(
+                        "R-UNINIT-AGG",
+                        &d.loc,
+                        format!("struct `{}` has no initializer", d.name),
+                    );
+                }
+            }
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Compound(ss) => ss.iter().for_each(|c| self.stmt(c)),
+            StmtKind::Decl(ds) => ds.iter().for_each(|d| self.decl(d)),
+            StmtKind::Expr(e) => self.expr(e, Ctx::Stmt),
+            StmtKind::If { cond, then, els } => {
+                self.expr(cond, Ctx::Value);
+                self.stmt(then);
+                if let Some(e) = els {
+                    self.stmt(e);
+                }
+            }
+            StmtKind::While { cond, body } | StmtKind::DoWhile { body, cond } => {
+                self.expr(cond, Ctx::Value);
+                self.stmt(body);
+            }
+            StmtKind::For {
+                init,
+                cond,
+                inc,
+                body,
+            } => {
+                if let Some(i) = init {
+                    self.stmt(i);
+                }
+                if let Some(c) = cond {
+                    self.expr(c, Ctx::Value);
+                }
+                if let Some(i) = inc {
+                    self.expr(i, Ctx::Stmt);
+                }
+                self.stmt(body);
+            }
+            StmtKind::Switch { cond, body } => self.switch(s, cond, body),
+            StmtKind::Case { body, .. } | StmtKind::Default(body) => {
+                self.err(
+                    "R-SWITCH-SHAPE",
+                    &s.loc,
+                    "case label that is not directly inside a switch block",
+                );
+                self.stmt(body);
+            }
+            StmtKind::Break | StmtKind::Continue | StmtKind::Null | StmtKind::Return(None) => {}
+            StmtKind::Return(Some(e)) => self.expr(e, Ctx::Value),
+            StmtKind::Goto(l) => self.err("R-GOTO", &s.loc, format!("`goto {l}`")),
+            StmtKind::Label(l, body) => {
+                self.err("R-GOTO", &s.loc, format!("label `{l}`"));
+                self.stmt(body);
+            }
+            StmtKind::Unsupported(k) => self.err(
+                "R-UNSUPPORTED",
+                &s.loc,
+                format!("unsupported statement: {k}"),
+            ),
+        }
+    }
+
+    fn type_decls(&mut self) {
+        let irregular = enums::irregular_uses(self.p);
+        for t in &self.p.types {
+            match t {
+                TypeDecl::Typedef(td) => match &td.ty.ty {
+                    Type::Record { union: false, .. } | Type::Enum(_) => {}
+                    Type::Array(..) | Type::Func { .. } => self.err(
+                        "R-TYPEDEF",
+                        &td.loc,
+                        format!("typedef `{}` of an array or function type", td.name),
+                    ),
+                    _ => self.ty(&td.ty, &td.loc, false),
+                },
+                TypeDecl::Record(r) => {
+                    if r.union {
+                        self.err("R-UNION", &r.loc, format!("union `{}`", r.tag));
+                    }
+                    for f in r.fields.iter().flatten() {
+                        if f.bits.is_some() {
+                            self.err("R-BITFIELD", &f.loc, format!("bit-field `{}`", f.name));
+                        }
+                        if f.name.is_empty() {
+                            self.err("R-ANON-FIELD", &f.loc, "anonymous or nested member");
+                        }
+                        self.ty(&f.ty, &f.loc, false);
+                    }
+                }
+                TypeDecl::Enum(e) => {
+                    if !self.typedefd_tags.contains(e.tag.as_str()) {
+                        self.err(
+                            "R-TAG-TYPEDEF",
+                            &e.loc,
+                            format!("enum `{}` has no typedef naming it", e.tag),
+                        );
+                    }
+                    if e.constants.iter().any(|(_, v)| *v < 0) {
+                        self.err(
+                            "R-ENUM-VALUE",
+                            &e.loc,
+                            format!("enum `{}` has a negative or non-literal constant", e.tag),
+                        );
+                    }
+                    for l in irregular.get(&e.tag).into_iter().flatten() {
+                        self.err(
+                            "R-ENUM-ARITH",
+                            l,
+                            format!("enum `{}` is used as a number", e.tag),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn globals(&mut self) {
+        for g in self.p.globals.iter().filter(|g| !g.system && g.defined) {
+            let v = &g.var;
+            self.ty(&v.ty, &v.loc, false);
+            match &v.init {
+                Some(i) => self.init(i),
+                None => {
+                    let r = self.p.resolve(&v.ty);
+                    let int_like = |t: &QType| self.p.int_info(t).is_some();
+                    let ok = v.storage == Storage::Static
+                        && (int_like(&r)
+                            || matches!(&r.ty, Type::Array(e, Some(_)) if int_like(e)));
+                    if !ok {
+                        self.err(
+                            "R-GLOBAL-INIT",
+                            &v.loc,
+                            format!("global `{}` needs an initializer", v.name),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn regular(s: &Stmt, terminal: bool) -> bool {
+    match &s.kind {
+        StmtKind::Return(_) | StmtKind::Continue => true,
+        StmtKind::Expr(e) if is_call_to(e, &["exit"]) => true,
+        StmtKind::Break => terminal,
+        StmtKind::If { then, els, .. } => {
+            regular(then, terminal)
+                && match els {
+                    Some(e) => regular(e, terminal),
+                    None => !terminal,
+                }
+        }
+        StmtKind::Compound(ss) => regular_seq(&ss.iter().collect::<Vec<_>>(), terminal),
+        _ => !terminal,
+    }
+}
+
+/// Mirrors Scylla's `FrontendHelpers.assert_branch_is_regular`, applied to
+/// every nesting level (Scylla itself skips the first statement of nested
+/// blocks; see docs/scylla-subset.md, R-SWITCH-FALLTHROUGH).
+fn regular_seq(ss: &[&Stmt], terminal: bool) -> bool {
+    match ss.split_last() {
+        None => !terminal,
+        Some((last, init)) => init.iter().all(|s| regular(s, false)) && regular(last, terminal),
+    }
+}
+
+/// Checks a linked program against the regular subset. An empty result
+/// means the program is regular. Results are sorted and deduplicated.
+pub fn check(p: &Program) -> Vec<Diagnostic> {
+    let mut c = Checker {
+        p,
+        diags: Vec::new(),
+        user_typedefs: BTreeSet::new(),
+        typedefd_tags: BTreeSet::new(),
+    };
+    for t in &p.types {
+        if let TypeDecl::Typedef(td) = t {
+            c.user_typedefs.insert(&td.name);
+            if let Type::Record { tag, .. } | Type::Enum(tag) = &td.ty.ty {
+                c.typedefd_tags.insert(tag);
+            }
+        }
+    }
+    c.type_decls();
+    c.globals();
+    for f in p.defined_functions() {
+        if f.variadic {
+            c.err(
+                "R-VARIADIC",
+                &f.loc,
+                format!("variadic function `{}`", f.name),
+            );
+        }
+        c.ty(&f.ret, &f.loc, true);
+        for prm in &f.params {
+            c.ty(&prm.ty, &f.loc, false);
+        }
+        c.stmt(f.body.as_ref().unwrap());
+    }
+    c.diags.sort();
+    c.diags.dedup();
+    c.diags
+}

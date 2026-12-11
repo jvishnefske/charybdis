@@ -125,12 +125,7 @@ fn pexpr(e: &Expr, min: u8) -> String {
         ExprKind::Binary(op, a, b) => {
             let p = prec(e);
             let sep = if *op == BinOp::Comma { "" } else { " " };
-            format!(
-                "{}{sep}{} {}",
-                pexpr(a, p),
-                op.as_str(),
-                pexpr(b, p + 1)
-            )
+            format!("{}{sep}{} {}", pexpr(a, p), op.as_str(), pexpr(b, p + 1))
         }
         ExprKind::Assign { op, lhs, rhs } => format!(
             "{} {}= {}",
@@ -179,7 +174,10 @@ fn pexpr(e: &Expr, min: u8) -> String {
             _ => "{ 0 }".to_string(),
         },
         ExprKind::Unsupported(k) => {
-            format!("__charybdis_unsupported(\"{}\")", escape_bytes(k.as_bytes(), '"'))
+            format!(
+                "__charybdis_unsupported(\"{}\")",
+                escape_bytes(k.as_bytes(), '"')
+            )
         }
     };
     if prec(e) < min {
@@ -503,7 +501,11 @@ mod tests {
         )
     }
     fn bin(op: BinOp, a: Expr, b: Expr) -> Expr {
-        Expr::new(ExprKind::Binary(op, Box::new(a), Box::new(b)), QType::int(), l())
+        Expr::new(
+            ExprKind::Binary(op, Box::new(a), Box::new(b)),
+            QType::int(),
+            l(),
+        )
     }
     fn un(op: UnOp, a: Expr) -> Expr {
         Expr::new(ExprKind::Unary(op, Box::new(a)), QType::int(), l())

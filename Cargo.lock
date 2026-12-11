@@ -34,6 +34,11 @@ dependencies = [
 [[package]]
 name = "charybdis"
 version = "0.1.0"
+dependencies = [
+ "charybdis-frontend",
+ "charybdis-ir",
+ "charybdis-passes",
+]
 
 [[package]]
 name = "charybdis-frontend"
@@ -49,6 +54,13 @@ name = "charybdis-ir"
 version = "0.1.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "charybdis-passes"
+version = "0.1.0"
+dependencies = [
+ "charybdis-ir",
 ]
 
 [[package]]

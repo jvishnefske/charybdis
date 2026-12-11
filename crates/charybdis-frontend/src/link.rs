@@ -65,7 +65,10 @@ pub fn link(name: &str, mut tus: Vec<Tu>) -> (Program, Vec<Diagnostic>) {
     let mut def_sites: BTreeMap<String, BTreeSet<(String, u32, u32)>> = BTreeMap::new();
     for tu in &tus {
         for f in tu.functions.iter().filter(|f| f.body.is_some()) {
-            def_sites.entry(f.name.clone()).or_default().insert(loc_key(&f.loc));
+            def_sites
+                .entry(f.name.clone())
+                .or_default()
+                .insert(loc_key(&f.loc));
         }
         for g in tu.globals.iter().filter(|g| !g.system && g.defined) {
             def_sites
@@ -125,7 +128,8 @@ pub fn link(name: &str, mut tus: Vec<Tu>) -> (Program, Vec<Diagnostic>) {
         for t in &tu.types {
             let (key, l) = match t {
                 TypeDecl::Record(r) if r.fields.is_none() => {
-                    if seen_fwd.insert(r.tag.clone()) && !seen_def.contains_key(&format!("r:{}", r.tag))
+                    if seen_fwd.insert(r.tag.clone())
+                        && !seen_def.contains_key(&format!("r:{}", r.tag))
                     {
                         p.types.push(t.clone());
                     }
@@ -175,10 +179,7 @@ pub fn link(name: &str, mut tus: Vec<Tu>) -> (Program, Vec<Diagnostic>) {
                         diags.push(Diagnostic::new(
                             "R-DUPDEF",
                             &f.loc,
-                            format!(
-                                "`{}` is also defined at {}",
-                                f.name, p.functions[i].loc
-                            ),
+                            format!("`{}` is also defined at {}", f.name, p.functions[i].loc),
                         ));
                     }
                 }
@@ -344,14 +345,26 @@ mod tests {
         let a = tu(
             "/p/a.c",
             vec![
-                func("helper", Storage::Static, l("/p/a.c", 1), 0, Some(call("puts"))),
+                func(
+                    "helper",
+                    Storage::Static,
+                    l("/p/a.c", 1),
+                    0,
+                    Some(call("puts")),
+                ),
                 func("fa", Storage::None, l("/p/a.c", 2), 0, Some(call("helper"))),
             ],
         );
         let b = tu(
             "/p/b.c",
             vec![
-                func("helper", Storage::Static, l("/p/b.c", 1), 1, Some(call("puts"))),
+                func(
+                    "helper",
+                    Storage::Static,
+                    l("/p/b.c", 1),
+                    1,
+                    Some(call("puts")),
+                ),
                 func("fb", Storage::None, l("/p/b.c", 2), 1, Some(call("helper"))),
             ],
         );
@@ -365,8 +378,19 @@ mod tests {
 
     #[test]
     fn header_definitions_seen_by_two_units_are_one_entity() {
-        let mk = |t| func("inl", Storage::Static, l("/p/h.h", 3), t, Some(call("puts")));
-        let (p, d) = link("p", vec![tu("/p/a.c", vec![mk(0)]), tu("/p/b.c", vec![mk(1)])]);
+        let mk = |t| {
+            func(
+                "inl",
+                Storage::Static,
+                l("/p/h.h", 3),
+                t,
+                Some(call("puts")),
+            )
+        };
+        let (p, d) = link(
+            "p",
+            vec![tu("/p/a.c", vec![mk(0)]), tu("/p/b.c", vec![mk(1)])],
+        );
         assert!(d.is_empty());
         assert_eq!(p.functions.len(), 1);
         assert_eq!(p.functions[0].name, "inl");
@@ -374,8 +398,14 @@ mod tests {
 
     #[test]
     fn duplicate_external_definitions_are_reported() {
-        let a = tu("/p/a.c", vec![func("f", Storage::None, l("/p/a.c", 1), 0, Some(call("g")))]);
-        let b = tu("/p/b.c", vec![func("f", Storage::None, l("/p/b.c", 1), 1, Some(call("g")))]);
+        let a = tu(
+            "/p/a.c",
+            vec![func("f", Storage::None, l("/p/a.c", 1), 0, Some(call("g")))],
+        );
+        let b = tu(
+            "/p/b.c",
+            vec![func("f", Storage::None, l("/p/b.c", 1), 1, Some(call("g")))],
+        );
         let (_, d) = link("p", vec![a, b]);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].rule, "R-DUPDEF");
@@ -388,7 +418,11 @@ mod tests {
         let unused = func("unused", Storage::None, l("/usr/stdio.h", 2), 0, None);
         let a = tu(
             "/p/a.c",
-            vec![ext, unused, func("main", Storage::None, l("/p/a.c", 1), 0, Some(call("puts")))],
+            vec![
+                ext,
+                unused,
+                func("main", Storage::None, l("/p/a.c", 1), 0, Some(call("puts"))),
+            ],
         );
         let (p, _) = link("p", vec![a]);
         assert!(p.function("puts").is_some_and(|f| f.system));

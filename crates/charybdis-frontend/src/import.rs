@@ -17,8 +17,11 @@ pub struct Tu {
     pub functions: Vec<Function>,
     /// File-scope variables (project and system).
     pub globals: Vec<Global>,
-    /// `(project file, system header path)` for each direct system include.
-    pub direct_includes: Vec<(String, String)>,
+    /// Outermost external header of every include chain that declares
+    /// something, in first-seen order.
+    pub system_headers: Vec<String>,
+    /// Project files that contribute declarations (the main file included).
+    pub user_files: Vec<String>,
 }
 
 #[derive(Default)]
@@ -205,6 +208,8 @@ struct Importer<'a> {
     locals: BTreeSet<String>,
     /// Label declaration id to name, for the function being imported.
     labels: BTreeMap<String, String>,
+    /// Position of the innermost expression that has one.
+    cur: Loc,
 }
 
 impl Importer<'_> {
@@ -216,11 +221,25 @@ impl Importer<'_> {
         let k = kind(v);
         let ch = inner(v);
         let ty = ty_of(v);
-        let l = loc(v);
+        // Implicit nodes (e.g. the zero filling a partial initializer) have
+        // no position of their own: they inherit the enclosing one.
+        let l = {
+            let l = loc(v);
+            if l.file.is_empty() {
+                self.cur.clone()
+            } else {
+                self.cur = l.clone();
+                l
+            }
+        };
         let bx = |s: &mut Self, i: usize| Box::new(s.expr(&ch[i]));
         let node = match k {
             "IntegerLiteral" => {
-                match v.get("value").and_then(Value::as_str).and_then(|s| s.parse().ok()) {
+                match v
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse().ok())
+                {
                     Some(n) => ExprKind::IntLit(n),
                     None => return Self::unsupported(v, "IntegerLiteral value"),
                 }
@@ -230,19 +249,24 @@ impl Importer<'_> {
                 None => return Self::unsupported(v, "CharacterLiteral value"),
             },
             "FloatingLiteral" => ExprKind::FloatLit(
-                v.get("value").and_then(Value::as_str).unwrap_or("0").to_string(),
+                v.get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or("0")
+                    .to_string(),
             ),
-            "StringLiteral" => {
-                match v.get("value").and_then(Value::as_str).and_then(unescape) {
-                    Some(b) => ExprKind::StrLit(b),
-                    None => return Self::unsupported(v, "wide or raw string literal"),
-                }
-            }
+            "StringLiteral" => match v.get("value").and_then(Value::as_str).and_then(unescape) {
+                Some(b) => ExprKind::StrLit(b),
+                None => return Self::unsupported(v, "wide or raw string literal"),
+            },
             "DeclRefExpr" => {
                 let Some(r) = v.get("referencedDecl") else {
                     return Self::unsupported(v, "DeclRefExpr without declaration");
                 };
-                let name = r.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = r
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let id = r.get("id").and_then(Value::as_str).unwrap_or("");
                 let rk = match kind(r) {
                     "FunctionDecl" => RefKind::Func,
@@ -335,13 +359,21 @@ impl Importer<'_> {
             "ArraySubscriptExpr" if ch.len() == 2 => ExprKind::Index(bx(self, 0), bx(self, 1)),
             "MemberExpr" if ch.len() == 1 => ExprKind::Member {
                 base: bx(self, 0),
-                field: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                field: v
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 arrow: v.get("isArrow").and_then(Value::as_bool).unwrap_or(false),
             },
             "UnaryExprOrTypeTraitExpr"
                 if v.get("name").and_then(Value::as_str) == Some("sizeof") =>
             {
-                match v.get("argType").and_then(|t| t.get("qualType")).and_then(Value::as_str) {
+                match v
+                    .get("argType")
+                    .and_then(|t| t.get("qualType"))
+                    .and_then(Value::as_str)
+                {
                     Some(t) => ExprKind::SizeofType(parse(t)),
                     None if ch.len() == 1 => ExprKind::SizeofExpr(bx(self, 0)),
                     None => return Self::unsupported(v, "sizeof"),
@@ -385,7 +417,11 @@ impl Importer<'_> {
             None => None,
         };
         VarDecl {
-            name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+            name: v
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
             ty: ty_of(v),
             init,
             storage: match v.get("storageClass").and_then(Value::as_str) {
@@ -431,7 +467,11 @@ impl Importer<'_> {
             "IfStmt" if ch.len() == 2 || ch.len() == 3 => StmtKind::If {
                 cond: self.expr(&ch[0]),
                 then: bs(self, 1),
-                els: if ch.len() == 3 { Some(bs(self, 2)) } else { None },
+                els: if ch.len() == 3 {
+                    Some(bs(self, 2))
+                } else {
+                    None
+                },
             },
             "WhileStmt" if ch.len() == 2 => StmtKind::While {
                 cond: self.expr(&ch[0]),
@@ -442,7 +482,11 @@ impl Importer<'_> {
                 cond: self.expr(&ch[1]),
             },
             "ForStmt" if ch.len() == 5 && kind(&ch[1]).is_empty() => StmtKind::For {
-                init: if kind(&ch[0]).is_empty() { None } else { Some(bs(self, 0)) },
+                init: if kind(&ch[0]).is_empty() {
+                    None
+                } else {
+                    Some(bs(self, 0))
+                },
                 cond: self.opt_expr(&ch[2]),
                 inc: self.opt_expr(&ch[3]),
                 body: bs(self, 4),
@@ -461,14 +505,20 @@ impl Importer<'_> {
             "ReturnStmt" => StmtKind::Return(ch.first().map(|e| self.expr(e))),
             "NullStmt" => StmtKind::Null,
             "GotoStmt" => {
-                let id = v.get("targetLabelDeclId").and_then(Value::as_str).unwrap_or("");
+                let id = v
+                    .get("targetLabelDeclId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 match self.labels.get(id) {
                     Some(n) => StmtKind::Goto(n.clone()),
                     None => StmtKind::Unsupported("goto to unknown label".into()),
                 }
             }
             "LabelStmt" if ch.len() == 1 => StmtKind::Label(
-                v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                v.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 bs(self, 0),
             ),
             _ if v.get("valueCategory").is_some() => StmtKind::Expr(self.expr(v)),
@@ -509,7 +559,11 @@ impl Importer<'_> {
                     let i = params.len();
                     let name = c.get("name").and_then(Value::as_str).unwrap_or("");
                     params.push(Param {
-                        name: if name.is_empty() { format!("arg{i}") } else { name.to_string() },
+                        name: if name.is_empty() {
+                            format!("arg{i}")
+                        } else {
+                            name.to_string()
+                        },
                         ty: ty_of(c),
                     });
                 }
@@ -533,7 +587,11 @@ impl Importer<'_> {
                 .collect();
         }
         Function {
-            name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+            name: v
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
             ret,
             params,
             variadic,
@@ -581,6 +639,7 @@ pub fn import_tu(
         is_user,
         locals: BTreeSet::new(),
         labels: BTreeMap::new(),
+        cur: Loc::default(),
     };
     let mut out = Tu {
         path: path.to_string(),
@@ -598,24 +657,31 @@ pub fn import_tu(
             }
         }
     }
-    let mut seen_inc = BTreeSet::new();
+    // file -> the file that includes it, as far as declarations reveal it.
+    let mut includer: BTreeMap<String, String> = BTreeMap::new();
+    let mut sys_files: Vec<String> = Vec::new();
+    let mut user_files: BTreeSet<String> = BTreeSet::new();
+    user_files.insert(path.to_string());
     for d in top {
         if d.get("isImplicit").and_then(Value::as_bool) == Some(true) {
             continue;
         }
         let l = loc(d);
         let user = (imp.is_user)(&l.file);
-        if !user {
-            if let Some(from) = d
-                .get("loc")
-                .and_then(|l| l.get("includedFrom"))
-                .and_then(|i| i.get("file"))
-                .and_then(Value::as_str)
-            {
-                if (imp.is_user)(from) && seen_inc.insert(l.file.to_string()) {
-                    out.direct_includes.push((from.to_string(), l.file.to_string()));
-                }
-            }
+        if let Some(from) = d
+            .get("loc")
+            .and_then(|l| l.get("includedFrom"))
+            .and_then(|i| i.get("file"))
+            .and_then(Value::as_str)
+        {
+            includer
+                .entry(l.file.to_string())
+                .or_insert_with(|| from.to_string());
+        }
+        if user {
+            user_files.insert(l.file.to_string());
+        } else if !l.file.is_empty() && !sys_files.iter().any(|f| **f == *l.file) {
+            sys_files.push(l.file.to_string());
         }
         let id = d.get("id").and_then(Value::as_str).unwrap_or("");
         let tag_of = |d: &Value| match d.get("name").and_then(Value::as_str) {
@@ -627,11 +693,16 @@ pub fn import_tu(
         };
         match kind(d) {
             "TypedefDecl" => {
-                let name = d.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = d
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let ty = ty_of(d);
                 out.typedefs.push((name.clone(), ty.clone()));
                 if user {
-                    out.types.push(TypeDecl::Typedef(Typedef { name, ty, loc: l }));
+                    out.types
+                        .push(TypeDecl::Typedef(Typedef { name, ty, loc: l }));
                 }
             }
             "RecordDecl" if user => {
@@ -642,7 +713,10 @@ pub fn import_tu(
                         .filter(|f| !kind(f).ends_with("Attr"))
                         .map(|f| Field {
                             name: if kind(f) == "FieldDecl" {
-                                f.get("name").and_then(Value::as_str).unwrap_or("").to_string()
+                                f.get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string()
                             } else {
                                 // Nested record or indirect field: not modelled.
                                 String::new()
@@ -688,7 +762,10 @@ pub fn import_tu(
                         next = i128::MIN;
                     }
                     constants.push((
-                        c.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                        c.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
                         next,
                     ));
                     next = next.saturating_add(1);
@@ -717,6 +794,21 @@ pub fn import_tu(
             _ => {}
         }
     }
+    // The outermost external header of each include chain is what a project
+    // file names in its `#include <...>` line.
+    for f in sys_files {
+        let mut top_file = f;
+        for _ in 0..64 {
+            match includer.get(&top_file) {
+                Some(up) if !(imp.is_user)(up) => top_file = up.clone(),
+                _ => break,
+            }
+        }
+        if !out.system_headers.contains(&top_file) {
+            out.system_headers.push(top_file);
+        }
+    }
+    out.user_files = user_files.into_iter().collect();
     Ok(out)
 }
 
@@ -726,7 +818,10 @@ mod tests {
 
     #[test]
     fn unescape_decodes_c_escapes() {
-        assert_eq!(unescape(r#""a\n\t\\\"\x41\101\0""#).unwrap(), b"a\n\t\\\"AA\0");
+        assert_eq!(
+            unescape(r#""a\n\t\\\"\x41\101\0""#).unwrap(),
+            b"a\n\t\\\"AA\0"
+        );
         assert_eq!(unescape(r#"L"wide""#), None);
         assert_eq!(unescape(r#""\q""#), None);
     }

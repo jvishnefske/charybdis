@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/charybdis", "crates/charybdis-ir", "crates/charybdis-frontend"]
+members = [
+    "crates/charybdis",
+    "crates/charybdis-ir",
+    "crates/charybdis-frontend",
+    "crates/charybdis-passes",
+]
 
 [workspace.package]
 version = "0.1.0"
