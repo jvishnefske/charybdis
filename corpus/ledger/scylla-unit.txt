@@ -1,0 +1,12 @@
+# charybdis differential ledger for scylla-unit
+# name c-stage blocker rust-stage   (see crates/charybdis/src/ledger.rs)
+# 9 programs: 9 behaviour-preserved, 9 regular, 9 accepted by Scylla, 9 Rust-equivalent
+enum regular - ok
+float regular - ok
+forward regular - ok
+function regular - ok
+incr regular - ok
+initializer regular - ok
+promotion regular - ok
+static regular - ok
+switch regular - ok

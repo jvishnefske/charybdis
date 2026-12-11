@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "c-testsuite": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1583667905,
+        "narHash": "sha256-bKfdr7veh+UJvvlumm7vxRyP5uO9uelZziBsp30HbgU=",
+        "owner": "c-testsuite",
+        "repo": "c-testsuite",
+        "rev": "5c7275656d751de0e68b2d340a95b5681858ed07",
+        "type": "github"
+      },
+      "original": {
+        "owner": "c-testsuite",
+        "repo": "c-testsuite",
+        "rev": "5c7275656d751de0e68b2d340a95b5681858ed07",
+        "type": "github"
+      }
+    },
     "flake-utils": {
       "inputs": {
         "systems": "systems"
@@ -130,6 +147,7 @@
     },
     "root": {
       "inputs": {
+        "c-testsuite": "c-testsuite",
         "nixpkgs": "nixpkgs",
         "scylla": "scylla"
       }

@@ -7,6 +7,11 @@
     # OCaml 5.0 + clangml + LLVM 15 combination is fragile, so nothing here
     # follows our nixpkgs.
     scylla.url = "github:AeneasVerif/scylla/416af8c6e3d237db3b93d446957537daf3841fde";
+    # Per-construct corpus for the differential ledger (not vendored).
+    c-testsuite = {
+      url = "github:c-testsuite/c-testsuite/5c7275656d751de0e68b2d340a95b5681858ed07";
+      flake = false;
+    };
   };
 
   outputs =
@@ -14,6 +19,7 @@
       self,
       nixpkgs,
       scylla,
+      c-testsuite,
     }:
     let
       system = "x86_64-linux";
@@ -30,6 +36,7 @@
           pkgs.clang
           pkgs.z3
         ];
+        env.C_TESTSUITE = "${c-testsuite}/tests/single-exec";
       };
       scyllaPkg = import ./nix/scylla.nix {
         inherit pkgs;
@@ -50,6 +57,7 @@
         # cargo-llvm-cov needs the llvm tools that match rustc's LLVM.
         LLVM_COV = "${llvm.llvm}/bin/llvm-cov";
         LLVM_PROFDATA = "${llvm.llvm}/bin/llvm-profdata";
+        C_TESTSUITE = "${c-testsuite}/tests/single-exec";
       };
     in
     {
@@ -69,6 +77,8 @@
           // {
             packages = devPackages ++ [ scyllaPkg ];
             SCYLLA_RS = "${scyllaPkg}/share/scylla/rs";
+            # Makes the ledger tests run the Scylla and Rust stages too.
+            CHARYBDIS_E2E = "1";
           }
         );
       };

@@ -72,6 +72,7 @@ fn recorded_scylla_outcomes_match_the_samples() {
         "no_default",
         "effectful_lvalue",
         "bitnot_narrow",
+        "continue_skips_increment",
     ] {
         let row = rows.iter().find(|r| r[2] == wrong).unwrap();
         assert!(

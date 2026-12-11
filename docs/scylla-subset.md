@@ -80,7 +80,10 @@ these are Scylla defects that charybdis must regularize around or refuse.
 | R-PTRCAST | No casts between different pointer types or between pointers and integers. | `lib/Simplify.ml:38-67` (rewritten to `scylla_glue` externals) | reject |
 | R-VOID-CAST | No `(void)e`. | C2A:1244-1248 | reject |
 | R-CAST | No other conversions clang may insert. | C2A:1244-1248 | reject |
-| R-SIZEOF | `sizeof` of arithmetic types only, except inside the recognized `n * sizeof(T)` argument of `memcpy`, `memset`, `malloc`. | C2A:1390-1396, C2A:1174-1191 | reject |
+| R-ASSIGN-LVALUE | The target of an assignment, `op=`, `++`, `--` is `x`, `*p`, `a[i]`, `x.f`, `p->f` or `a[i].f` for variables `x`, `p`, `a`. Other shapes (`**pp`, `o.in.y`, `a[i][j]`) stop KaRaMeL's mutability inference with "TODO: unknown assignment"; `x.f[i]` and `p->f[i]` have a case that marks only the field mutable, and rustc then refuses the write (E0594). | `karamel/lib/OptimizeMiniRust.ml:440-562` (the `Assign` cases of `infer_expr`) | reject / reject (rustc) |
+| R-FIELD-ARRAY | An array field is only read by index; it does not decay to a pointer (`int *b = r.arr` is emitted as `let b: &mut [i32] = r.arr`). | measured: sample `field_array_decay` | reject (rustc) |
+| R-CALL-OPERAND | A call whose callee takes a pointer to non-`const` data is a statement, a whole initializer or assigned value, or an operand of a comparison. As an operand of anything else (`f(p) + 1`) the argument stays an immutable borrow. | measured: samples `call_positions`, `call_in_arithmetic` | reject (rustc) |
+| R-SIZEOF | `sizeof` of integer types only (`bytes_of_width` fails on anything else, `double` included), except inside the recognized `n * sizeof(T)` argument of `memcpy`, `memset`, `malloc`. | C2A:1390-1396, C2A:1174-1191 | reject |
 | R-ZEROINIT | Initializer lists spell out every field and every array element. | C2A:1462-1464, C2A:1495-1496 | reject |
 | R-COMPOUND-LIT | No array compound literals. | C2A:985-987 | reject |
 | R-FNPTR | A function name is a callee or the initializer of a function pointer, nothing else. | C2A:1609-1615 | reject |
@@ -99,7 +102,9 @@ these are Scylla defects that charybdis must regularize around or refuse.
 | R-SWITCH-FALLTHROUGH | Every case group ends in `break`, `return`, `continue` or `exit(...)` on every path and contains no other `break`. charybdis applies this at every nesting level. Scylla skips the first statement of a nested block, so `case 1: { if (c) { break; } ...; break; }` inside a loop is accepted and the inner `break` leaves the loop. | `lib/FrontendHelpers.ml:10-41` (the `ELet` case checks only the continuation), C2A:2086-2098 | reject / **soundness** |
 | R-SWITCH-DEFAULT | A switch has a `default`, or its scrutinee is an enum and every constant has a case. Scylla emits `_ => panic!("Incomplete pattern matching")`; C falls out of the switch. | C2A:1991-2000 | **soundness** |
 | R-STATIC-LOCAL | No `static` locals (they would become ordinary locals). | C2A:1559-1628 `translate_vardecl` ignores storage | reject / soundness |
-| R-UNINIT-AGG | A struct local has an initializer (Rust needs `Default`, which only the `scylla_default` attribute derives). | C2A:1553-1566, `lib/CleanupRust.ml:19-27` | reject (rustc) |
+| R-UNINIT-AGG | A struct local, or a local array of structs, has an initializer (Rust needs `Default`, which only the `scylla_default` attribute derives). | C2A:1553-1566, `lib/CleanupRust.ml:19-27` | reject (rustc) |
+| R-FOR-CONTINUE | No `continue` in the body of a `for` loop that has an increment. Scylla emits `while cond { body; inc }`, so `continue` skips the increment and the Rust loops forever. | C2A `translate_stmt`, `ForStmt` case; measured: sample `continue_skips_increment`, c-testsuite 00105 | **soundness** |
+| R-MAIN-RETURN | `main` ends in a `return`. C gives a `main` that falls off its end the value 0; Scylla types it as returning unit and aborts ("input Ast is ill-typed"). | `bin/main.ml:142`; measured: c-testsuite 00206 | reject |
 
 ### Globals
 
@@ -124,6 +129,19 @@ differential ledger has a separate "Rust builds and matches" stage after
 "Scylla accepts". Process exit codes above 255 wrap, so samples compare
 against 0 explicitly.
 
+The ledger (`corpus/ledger/`) records every program the checker accepts
+and Rust refuses. On c-testsuite there are two:
+
+- `00141`: scalar locals read before every path has assigned them. C
+  leaves the value indeterminate; rustc requires definite assignment
+  (E0381). The checker has no flow analysis for this yet.
+- `00181`: the program passes its global arrays as arguments
+  (`Hanoi(4, A, B, C)`). After the state pass
+  (`crates/charybdis-passes/src/state.rs`) each array reaches the callee
+  twice, once as the threaded state and once as the original argument
+  (`Hanoi(&A, &B, &C, 4, &mut A, &mut B, &mut C)`), and rustc refuses the
+  aliasing (E0502).
+
 ## Scylla defects found while deriving the subset
 
 Each is reproduced by a reject sample whose recorded Scylla outcome is
@@ -137,3 +155,7 @@ Each is reproduced by a reject sample whose recorded Scylla outcome is
 | `null_test` | R-NULL | `scylla-reject` for a literal null argument; the erasure of null tests is in the source at C2A:929-933 and C2A:1857-1866 |
 | `nested_break` | R-SWITCH-FALLTHROUGH | `wrong:255`: a `break` in a nested block of a case leaves the enclosing loop |
 | `effectful_lvalue` | R-LVALUE-EFFECT | `wrong:1`: the lvalue of `+=` is evaluated twice |
+| `continue_skips_increment` | R-FOR-CONTINUE | `wrong:hang`: `continue` in a `for` loop skips the increment |
+| `field_array_local`, `field_array_pointer` | R-ASSIGN-LVALUE | `rustc-reject`: the struct is not made mutable for `x.f[i] = v` |
+| `call_in_arithmetic` | R-CALL-OPERAND | `rustc-reject`: `f(p) + 1` passes `p` as `&` where `f` takes `&mut` |
+| `main_without_return` | R-MAIN-RETURN | `rustc-reject` here (the sample needs a second `main`); alone, Scylla aborts with "input Ast is ill-typed" (c-testsuite 00206) |

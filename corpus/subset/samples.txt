@@ -37,10 +37,10 @@ int _main(void) {
 #include <stdint.h>
 typedef struct state_s state;
 struct state_s { int counter; uint32_t tab[4]; };
-static void bump(state *g) { g->counter = g->counter + 1; g->tab[1] = g->tab[1] + 2u; }
+static void bump(state *g) { g->counter = g->counter + 1; }
 static int get(const state *g) { return g->counter + (int)g->tab[1]; }
 int _main(void) {
-  state g = { 0, { 0u, 0u, 0u, 0u } };
+  state g = { 0, { 0u, 4u, 0u, 0u } };
   bump(&g);
   bump(&g);
   return get(&g) - 6;
@@ -259,3 +259,86 @@ int _main(void) {
   switch (x) { x = 5; case 0: break; default: break; }
   return x;
 }
+=== accept lvalue_shapes
+typedef struct { int f; int arr[3]; } rec;
+static void set(rec *p, int *q, rec *many) {
+  *q = 1;
+  q[1] = 2;
+  p->f = 3;
+  many[1].f = 5;
+}
+int _main(void) {
+  rec r = { 0, { 0, 0, 0 } };
+  rec two[2] = { { 0, { 0, 0, 0 } }, { 0, { 0, 0, 0 } } };
+  int a[2] = { 0, 0 };
+  int x;
+  x = 6;
+  a[0] = 7;
+  r.f = 8;
+  set(&r, a, two);
+  two[0].f = 9;
+  return a[0] + a[1] + r.f + r.arr[1] + two[1].f + two[0].f + x - 26;
+}
+=== accept call_positions
+static int bump(int *p) { *p = *p + 1; return *p; }
+int _main(void) {
+  int x = 0;
+  int *q = &x;
+  int r = bump(q);
+  int s;
+  s = bump(q);
+  bump(q);
+  if (bump(q) != 4) { return 1; }
+  return r + s + x - 7;
+}
+=== reject R-CALL-OPERAND call_in_arithmetic
+static int bump(int *p) { *p = *p + 1; return *p; }
+int _main(void) { int x = 0; int *q = &x; int r = bump(q) + 1; return r - 2; }
+=== reject R-ASSIGN-LVALUE field_array_local
+typedef struct { int f; int arr[3]; } rec;
+int _main(void) { rec r = { 0, { 0, 0, 0 } }; r.arr[1] = 4; return r.arr[1] - 4; }
+=== reject R-ASSIGN-LVALUE field_array_pointer
+typedef struct { int f; int arr[3]; } rec;
+static void set(rec *p) { p->arr[1] = 4; }
+int _main(void) { rec r = { 0, { 0, 0, 0 } }; set(&r); return r.arr[1] - 4; }
+=== reject R-FIELD-ARRAY field_array_decay
+typedef struct { int f; int arr[3]; } rec;
+int _main(void) { rec r = { 0, { 0, 0, 0 } }; int *b = r.arr; b[2] = 1; return r.arr[2] - 1; }
+=== accept while_continue
+int _main(void) {
+  int i = 0;
+  int n = 0;
+  while (i < 10) {
+    i++;
+    if (i % 2 == 0) { continue; }
+    n++;
+  }
+  return n - 5;
+}
+=== reject R-FOR-CONTINUE continue_skips_increment
+int _main(void) {
+  int i;
+  int n = 0;
+  for (i = 0; i < 10; i++) {
+    if (i % 2 == 0) { continue; }
+    n++;
+  }
+  return n - 5;
+}
+=== reject R-ASSIGN-LVALUE double_deref
+int _main(void) { int x = 1; int *p = &x; int **pp = &p; **pp = 0; return x; }
+=== reject R-ASSIGN-LVALUE nested_field
+typedef struct { int y; } inner;
+typedef struct { inner in; } outer;
+int _main(void) { outer o = { { 1 } }; o.in.y = 0; return o.in.y; }
+=== reject R-ASSIGN-LVALUE two_dimensional
+int _main(void) { int a[2][2] = { { 1, 1 }, { 1, 1 } }; a[1][1] = 0; return a[1][1]; }
+=== reject R-SIZEOF sizeof_double
+int _main(void) { double d = 0.0; return (int)sizeof(d) - 8; }
+=== reject R-UNINIT-AGG uninitialized_struct_array
+typedef struct { int x; } cell;
+int _main(void) { cell c[2]; c[0].x = 0; return c[0].x; }
+=== reject R-MAIN-RETURN main_without_return
+static int g(void) { return 0; }
+int main(void) { g(); }
+int _main(void) { return main(); }

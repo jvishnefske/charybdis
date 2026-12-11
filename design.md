@@ -109,6 +109,47 @@ licence.
 | CHK-2 | Every rule of docs/scylla-subset.md has a reject sample that reports that rule at a location in the sample. | `tests/subset.rs::reject_samples_report_their_rule_with_a_location` |
 | CHK-3 | The checker agrees with real Scylla: every accept sample is translated to Rust that returns 0, and the samples behind the soundness rules are still miscompiled by the pinned Scylla. | `scripts/validate-subset.sh` (needs Scylla), recorded in `corpus/subset/scylla-outcomes.txt` and enforced by `tests/subset.rs::recorded_scylla_outcomes_match_the_samples` |
 
+### Rewrite passes (`charybdis-passes`)
+
+Each pass removes named rules of docs/scylla-subset.md and leaves alone
+whatever it cannot rewrite without changing behaviour; the checker then
+reports what is left. "Ledger" in the test column means the differential
+ledger test over the named corpus program (LED-1), which compiles and runs
+the original and the rewritten program and compares stdout and exit code.
+
+| Id | Pass and rules removed | Test |
+|---|---|---|
+| RW-1 | `canon`: every struct gets a typedef (R-TAG-TYPEDEF); enums used as numbers or with negative values become integers and constants (R-ENUM-ARITH, R-ENUM-VALUE). | `canon::tests::*` (4); ledger `shapes` |
+| RW-2 | `simple::literals`: character literals become numbers, unary `+` disappears (R-CHARLIT, R-UNARY-PLUS). | `simple::tests::char_literals_become_numbers_and_unary_plus_disappears` |
+| RW-3 | `simple::promotions`: the integer promotion of the operand of `~` and `-` is spelled out (R-PROMO). | `simple::tests::narrow_operand_of_bitnot_gets_its_promotion_spelled_out`; ledger `checksum` |
+| RW-4 | `simple::initializers`: partial initializers are completed, string initializers of char arrays become bytes (R-ZEROINIT, R-STRING). A pointer zero is not invented. | `simple::tests::partial_initializers_are_completed_with_typed_zeros`, `pointer_zero_is_left_for_the_checker`, `string_initializer_of_a_char_array_becomes_bytes` |
+| RW-5 | `simple::void_casts`: `(void)e` keeps the effects of `e` (R-VOID-CAST). | `simple::tests::void_casts_keep_effects_and_drop_pure_expressions` |
+| RW-6 | `switches`: fall-through and early `break` are rebuilt as terminated case groups, a missing `default` is added, negative labels become an `if` chain (R-SWITCH-FALLTHROUGH, R-SWITCH-DEFAULT, R-CASE-CONST). | ledger `shapes` |
+| RW-7 | `hoist`: `++`/`--`/assignments used as values, lvalues with effects, and calls with pointer-to-mutable arguments inside larger expressions are split into statements in clang's evaluation order; short-circuit operators and `?:` with effects become `if` (R-INCDEC-VALUE, R-ASSIGN-VALUE, R-LVALUE-EFFECT, R-CALL-OPERAND). | ledger `effects` |
+| RW-8 | `state`: `static` locals become globals; globals that are written move into one struct, arrays into separate pointer parameters, threaded from the single root of their users (R-STATIC-LOCAL, R-GLOBAL-MUT, R-GLOBAL-INIT). Left alone with several roots or when a user is taken as a function pointer. | `state::tests::*` (5); ledger `counter` |
+| RW-9 | `io`: `printf`/`puts`/`putchar` with a literal format become calls into a five-function runtime that exists in C and in Rust (R-STRING, R-VARIADIC, R-EXTERN-FN). Unsupported conversions are refused, never guessed. | `io::tests::*` (4); every ledger program that prints |
+| RW-10 | `loops`: a `for` loop with `continue` becomes a `while` loop with the increment before each `continue`; `main` gets its implicit `return 0` (R-FOR-CONTINUE, R-MAIN-RETURN). | `loops::tests::*` (4) |
+
+### Whole-program transformations
+
+| Id | Requirement | Test |
+|---|---|---|
+| WP-1 | With a `main`, everything `main` cannot reach is removed and the rest becomes `static`; without one, external functions are entry points. System headers whose functions are no longer called are dropped. | `pipeline::tests::closed_program_keeps_only_what_main_reaches_and_internalizes_it`, `library_keeps_every_external_function`, `includes_stay_while_a_library_function_is_still_called` |
+| WP-2 | Mutable global state is found over the whole program and threaded along the call graph (same pass as RW-8). | `state::tests::written_globals_move_into_state_threaded_from_the_root` |
+
+### Differential ledger (`charybdis::ledger`)
+
+| Id | Requirement | Test |
+|---|---|---|
+| LED-1 | For every corpus program the regularized C, built with clang, produces the same stdout and exit code as the original. A difference is a `MISCOMPILE`, fails always and cannot be recorded. | `tests/ledger.rs` (three corpora), `ledger::tests::miscompiles_always_fail_even_when_recorded` |
+| LED-2 | A program counts as regular only if the checker accepts the program in memory and the emitted file parsed again. | `tests/ledger.rs` |
+| LED-3 | With Scylla (`nix develop .#e2e`), every regular program is translated, built with rustc and run, and the result compared with the original's. | `tests/ledger.rs` with `CHARYBDIS_E2E=1`; `scripts/ledger.sh` |
+| LED-4 | The ledger is a two-way ratchet: a program that gets less far fails, and so does one that gets further without the ledger being updated. Without Scylla the recorded Rust column is carried over only for programs whose C columns did not change. | `ledger::tests::ratchet_flags_regressions_progress_and_missing_rows`, `without_scylla_the_rust_column_is_kept_or_marked_unknown`, `ledger_text_round_trips` |
+
+The Rust stage runs locally in the e2e shell, not in CI: the Scylla closure
+(OCaml 5.0, clangml, LLVM 15, KaRaMeL) is built from source by Scylla's own
+flake and is not in a binary cache. CI runs LED-1, LED-2 and LED-4 and
+checks the recorded Rust column for consistency.
+
 Later sections of this file are added by the pull requests that build them:
-rewrite passes (RW), differential ledger (LED), whole-program analyses (WP),
 solver backends (SOL), partitioner (PART), C++ subset (CXX).
