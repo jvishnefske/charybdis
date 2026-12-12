@@ -25,7 +25,8 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       # Every tool version below is pinned by flake.lock: rustc, clippy,
-      # rustfmt, cargo-llvm-cov and clang all come from one nixpkgs rev.
+      # rustfmt, cargo-llvm-cov, clang and shellcheck all come from one nixpkgs
+      # rev.
       llvm = pkgs.rustc.llvmPackages;
       charybdis = pkgs.rustPlatform.buildRustPackage {
         pname = "charybdis";
@@ -49,6 +50,7 @@
         pkgs.rustfmt
         pkgs.cargo-llvm-cov
         pkgs.clang
+        pkgs.shellcheck
       ];
       shellEnv = {
         # cargo-llvm-cov needs the llvm tools that match rustc's LLVM.

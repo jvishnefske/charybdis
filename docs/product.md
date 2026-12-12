@@ -1,0 +1,320 @@
+# Product evaluation
+
+Written 2026-12-12, after taking the repository over. It answers four
+questions: is there a product here (PMF), what is it like to use (UX), what
+is it like to work on (DX), and what follows. Every number names the
+command that produced it; "measured" means run in this repository at the
+commit that added this file, with Scylla `416af8c` and rustc 1.96.1.
+
+## Verdict
+
+- **The pipeline works and adds measurable value over Scylla alone, on
+  small programs.** On c-testsuite (220 single-file programs) Scylla alone
+  yields correct Rust for 77 and silently wrong Rust for 1; with charybdis
+  in front it is 133 and 0.
+- **It does not work on real projects yet, and most of the gap is not
+  charybdis's to close.** On bzip2, zlib and Lua the front end reads every
+  translation unit in seconds, but the merged C it emits does not compile,
+  and after regularization about 1,900 findings remain on bzip2 alone (1,863). The
+  largest groups (null pointers, pointer casts, pointer comparisons, libc
+  calls) are things Scylla's memory model cannot express, not shapes a
+  rewrite can fix.
+- **Scylla is a narrow niche and an unmaintained research artifact.** Its
+  README says so; its last commit is 2026-04-07. It is a sound target for
+  array-and-integer kernels (crypto, hashes, codecs, binary parsers) and a
+  dead end for general C.
+- **For general C the sibling project transpiler5 is the better vehicle**
+  and gains little from a C-to-C regularizer in front of it.
+- **Recommendation:** keep charybdis, scoped to what the evidence supports:
+  find the slice of a C project that can become safe Rust through Scylla,
+  regularize exactly that slice, and prove it. Time-box it with one
+  external benchmark (below). Drop whole-project translation of arbitrary
+  C, C++, and the solver crate from the near-term plan.
+
+## PMF
+
+### Who would use it
+
+People who own computational C (cryptographic primitives, bignums, hashes,
+compression kernels, parsers and serializers over byte buffers) and want
+Rust that is deterministic, has no `unsafe`, involves no language model,
+and has the slice-and-borrow shape the Aeneas tools can verify. That is the
+population Scylla's paper addresses ("code that manipulates and processes
+data, performs pointer-arithmetic, has structured control-flow", arXiv
+2412.15042 §1).
+
+Nobody else. An application with strings, files, linked structures or
+callbacks is outside what Scylla can express (see "Scylla's limits").
+
+### What they use today
+
+| Tool | What it gives | Limit |
+|---|---|---|
+| c2rust | Translates nearly all C. Maintained (v0.22.1, 2026-02). | Output is `unsafe` Rust by design; its safe-lifting tools are prototypes. |
+| transpiler5 (EmitRust) | No `unsafe` at all, whole project through `compile_commands.json` or a compiler shim, c-testsuite 220/220 (its README). | Pointers, heap and aliasing: its own third-party sweep translated no unit completely (its `docs/design/track5-third-party.md`). |
+| DARPA TRACTOR tools, LLM pipelines | High pass rates on small heap-free programs. | Research systems; not deterministic; `unsafe` content not established here. |
+| Scylla alone | Safe Rust for HACL\*-style code. | Its paper (§4.2) reports edits touching 3.5 % (bzip2 compression) to 5.5 % (FrodoKEM) of the source of each case study, plus hand-written annotations, to get there. |
+| A hand port | Anything. | Cost, and no proof of equivalence. |
+
+### What charybdis must do that those do not
+
+1. **Do Scylla's hand-editing mechanically.** The edits the Scylla authors
+   made by hand (complete initializers, restructure switches, split
+   side effects, remove mutable globals) are what the ten rewrite passes do.
+2. **Prove each edit.** The differential ledger builds the original and the
+   rewritten program and compares stdout and exit code, then does the same
+   for Scylla's Rust. No other tool in the table ships the proof with the
+   output.
+3. **Know Scylla's real input language, defects included.** The checker is
+   an executable definition of the subset, validated against the real tool.
+   It found ten Scylla defects; five of the samples behind them produce
+   Rust that runs and gives a different answer (`docs/scylla-subset.md`).
+4. **Say exactly what stops the rest**, per construct, with a location.
+
+### Evidence
+
+Value added on small programs (measured):
+
+| c-testsuite, 220 programs | Correct Rust | Wrong Rust | Command |
+|---|---|---|---|
+| Scylla alone, unmodified C | 77 | 1 (00105 hangs) | `nix develop .#e2e -c ./scripts/scylla-alone.sh` |
+| charybdis, then Scylla | 133 | 0 | `nix develop .#e2e -c ./scripts/ledger.sh` |
+
+76 programs pass both ways, 57 pass only with charybdis, and 1 (00045, a
+global read through a pointer) passes only without it: the checker's
+R-GLOBAL-MUT rule is stricter than Scylla there. The checker alone predicts
+the first row closely: it accepts 78 of the 220 unmodified programs.
+
+Real projects (measured, `charybdis check-regular <dir>` and
+`charybdis regularize <dir> -o out --partial` on unmodified upstream
+tarballs, compilation database from `make -n` through `charybdis compdb`):
+
+| Project | Units | Read in | Findings before | Findings after rewriting | Emitted C compiles |
+|---|---|---|---|---|---|
+| bzip2 1.0.8 | 8 | 2.0 s | 2,099 | 1,863 | no |
+| zlib 1.3.2 | 15 | 2.9 s | 2,595 | 1,927 | no |
+| Lua 5.4.7 | 34 | 10.2 s | 8,884 | not reached | no |
+
+What is left on bzip2 after rewriting, by rule: R-PTRCAST 238,
+R-ASSIGN-LVALUE 228, R-GLOBAL-MUT 187, R-STRING 186, R-NULL 186,
+R-EXTERN-FN 168, R-PTR-CMP 150, R-GOTO 130, R-EXTERN-GLOBAL 125,
+R-VARIADIC 106, and 159 in smaller groups. Roughly half (casts, null,
+pointer comparison, libc functions and globals, function pointers) are
+limits of the target, not of the rewriting.
+
+Why the emitted C does not compile (each is a front-end defect found by
+these runs, none by the existing corpus):
+
+- a function type with `__attribute__((noreturn))` is printed as
+  `static void (void) __attribute__((noreturn)) f(void);` (bzip2);
+- system typedefs such as `off64_t` are used but not declared, and nested
+  or anonymous records are not modelled (zlib, 636 R-UNSUPPORTED findings);
+- a build that produces two executables is linked as one program, so the
+  second `main` is a duplicate definition, and a struct defined in a header
+  is reported as conflicting with itself (Lua);
+- `charybdis check-regular compile_commands.json` with a relative path
+  treats every system header as project code (430 findings in glibc).
+
+### Scylla's limits
+
+From its source at the pinned commit and its README:
+
+- "THIS IS VERY EXPERIMENTAL"; "A ton of features are missing"; "Scylla
+  requires code to be *extremely* regular" (`README.md:3,48,51`).
+- No null pointers: `p != NULL` is translated to `true`
+  (`lib/ClangToAst.ml:929-933`). Lists, trees and optional pointers cannot
+  be expressed.
+- Pointers become slices or boxes; there is no alias analysis, and `free`
+  is a no-op.
+- No strings, variadics, `goto`, bit-fields, untagged unions, pointer casts.
+- Many real inputs need hand-written `scylla_*` attributes in the C.
+- Its own test suite translates five of bzip2's files (the compression
+  side) from a hand-modified fork, and lists its function-pointer unit
+  test as broken (`Makefile:87,123`).
+- Upstream: created 2025-01, last push 2026-04-07, no release, 2 issues
+  ever (`gh api repos/AeneasVerif/scylla`). The pinned commit is still its
+  head. The defects charybdis works around will not be fixed for us.
+
+### Riskiest assumption
+
+That there is C which is (a) outside Scylla's subset as written, (b) inside
+it after behaviour-preserving rewriting, and (c) owned by someone who wants
+Scylla's Rust in particular. The band between (a) and (b) is where
+charybdis has a reason to exist. On c-testsuite it is 57 programs of 220.
+On real code it is unmeasured: nothing yet reports how many *functions* of
+bzip2 are regular after rewriting, only how many findings remain. Measuring
+that is the first roadmap item, because the answer decides the product.
+
+### If Scylla is the wrong target
+
+The alternative shape considered was to make the regularizer and the
+whole-program front end serve transpiler5 as well. The evidence is against
+it: transpiler5 already reads compilation databases, links units and
+mangles statics itself, and already handles `goto`, fall-through,
+side effects in expressions and mutable globals. Its measured blockers are
+pointers, heap and aliasing, which a C-to-C rewrite does not move.
+
+What would transfer is smaller: the two-way ledger with a result that can
+never record a miscompile, and the catalogue of Scylla defects, which is
+worth reporting upstream whatever happens here.
+
+## UX
+
+The path from "a C project with a Makefile" to "Rust that passes the same
+tests", as it is today:
+
+```sh
+nix develop github:jvishnefske/charybdis#e2e       # or a checkout; see DX
+make -n > make.log
+charybdis compdb make.log > compile_commands.json
+charybdis check-regular .                          # what is outside the subset
+charybdis regularize . -o out                      # writes nothing if findings remain
+(cd out && sh scylla.sh)                           # Scylla fills out/rust/src
+(cd out/rust && cargo run)                         # compare with the C program
+```
+
+Measured on `corpus/programs/counter` (two units, mutable globals, a
+`static` local, `printf`): eleven findings before, none after, Scylla
+writes a 96-line module with no `unsafe`, and the Rust prints the same
+three lines as the C.
+
+Diagnostics are one line per finding and stable enough to grep:
+
+```
+/path/to/counter/counter.c:15:3: [R-GLOBAL-MUT] global `history` is modified; Scylla emits globals as constants
+/path/to/counter/main.c:19:10: [R-STRING] string literal
+not regular: 11 finding(s)
+```
+
+`regularize` also reports what it did to the program
+(`globals moved into cb_state: ...`, `unreachable symbols removed: ...`).
+Exit codes: 0 regular, 1 findings remain, 2 usage or front-end error.
+
+What is wrong with it:
+
+- **The last step is the user's.** "Passes the same tests" is checked by
+  the ledger for corpus programs, not for the user's project; there is no
+  `charybdis verify` that builds both and compares.
+- **On a real project the report is a wall.** 2,099 lines for bzip2, in
+  file order, with no summary by rule or by function and no statement of
+  what could be translated today.
+- **All or nothing.** One finding anywhere and nothing is written (short of
+  `--partial`, whose output Scylla will refuse). Real projects need "this
+  slice is ready, that one is not".
+- **A rule id is not an explanation.** `[R-CALL-OPERAND]` needs the subset
+  document open next to it; there is no `charybdis explain <rule>`.
+- **Scylla itself is hard to get**: see DX.
+
+## DX
+
+Measured on this machine (20 threads):
+
+| Step | Time |
+|---|---|
+| Clean build and all 72 tests (`cargo test --workspace`) | 33 s |
+| Coverage gate (`./scripts/coverage.sh`) | 37 s |
+| `nix flake check` | 88 s |
+| CI, five jobs, wall clock | under 2 min |
+| End-to-end ledger with Scylla (`./scripts/ledger.sh`, 233 programs) | 17 to 31 s |
+| Checker against real Scylla (`./scripts/validate-subset.sh`) | 24 s |
+
+Adding a rewrite pass:
+
+1. Add a reject sample for the construct to `corpus/subset/samples.txt` and
+   the rule to `docs/scylla-subset.md` with its Scylla source pointer;
+   `validate-subset.sh` records what real Scylla does with it.
+2. Write the pass in `crates/charybdis-passes`, with unit tests, and put it
+   in order in `pipeline::regularize`.
+3. Add or extend a program under `corpus/programs` that exercises it.
+4. `./scripts/ledger.sh --update` in the e2e shell. The ledger refuses to
+   record a behaviour difference, and fails in CI if a program gets less
+   far or further than recorded.
+
+What is good: the proof obligation is mechanical and fast, and a pass
+cannot be merged on a claim.
+
+What is not:
+
+- **nix is required**, and the e2e shell needs the Scylla closure (OCaml
+  5.0, clangml, LLVM 15, KaRaMeL), which no binary cache holds. A
+  contributor without it cannot update the Rust column, and CI never runs
+  the Scylla stages; it only checks the recorded column for consistency.
+- `hoist` and `switches`, the two most intricate passes, have 74 % and 70 %
+  line coverage and no unit tests; they are held up by ledger programs.
+- The corpus is small programs. Nothing in CI would have caught any of the
+  four real-project defects above.
+- The CLI has 48 % line coverage; `regularize`, `emit`, `compdb` and
+  `ledger` are not exercised as commands by any test.
+
+## Decision on `charybdis-solve`
+
+Discarded. The crate left staged by an earlier session was 249 lines: an
+`Optimizer` trait with a mixed-integer LP method (`good_lp` over `microlp`)
+and a derivative-free minimizer (`argmin` Nelder-Mead), with five tests.
+
+- **Nothing called it and nothing in this evaluation would.** There was no
+  partitioner, no SMT backend and no cost model; the trait was an interface
+  designed before any problem to pose to it.
+- **The product's bottleneck is elsewhere.** No real project gets through
+  the front end. The first partitioning the product needs (roadmap 2) is a
+  reachability closure over the call graph with the checker's verdict on
+  each node, which needs no solver.
+- **Cost without function:** 43 new packages in `Cargo.lock`, against 31
+  today.
+- The interface would not have survived contact with a use: bounds stored
+  as integer thousandths to keep `Eq`, and `None` for both "infeasible" and
+  "backend failed".
+
+The idea is kept here for when it has a customer:
+
+- **SMT (z3, as an external process)**: prove a pointer non-null at a null
+  test, so the test can be removed without changing behaviour (R-NULL: 186
+  findings on bzip2, 252 on zlib, 617 on Lua, and today no pass can touch
+  one); prove two pointer parameters disjoint, which is what Scylla assumes
+  and the borrow checker demands; validate a rewrite pass per function
+  instead of per test input.
+- **Partitioning for solver run time**: queries are posed per function with
+  callee summaries, and a strongly connected component of the call graph is
+  the unit. This is the place for the "parts with reasonable runtime" of
+  the original brief.
+- **LP/MIP**: choosing which functions stay C when the translatable slice
+  can be cut in more than one way, minimizing calls across the boundary.
+  It is a minimum cut until a second cost appears.
+
+Revisit when roadmap 2 shows a rule that only a proof can remove standing
+between a real slice and Scylla.
+
+## Roadmap
+
+In priority order. Each item ends in a number the ledger or a script
+records.
+
+1. **Front end on real projects.** Fix the four defects above; add a link
+   stage to the ledger: the merged C of a real multi-file project must
+   compile and behave like the original build. bzip2 first (compress and
+   decompress a fixed input, compare bytes), pinned as a flake input like
+   c-testsuite.
+2. **`charybdis report`.** Per function: regular, regular after rewriting,
+   or blocked and by which rules; per rule: count, and whether a rewrite
+   could remove it or the target cannot express it; and the largest set of
+   functions closed under calls that is translatable today. This is the
+   measurement the riskiest assumption needs, and the first form of the
+   partitioner.
+3. **The benchmark: bzip2's compression side from unmodified 1.0.8.**
+   Scylla's authors got those five files through by hand-editing a fork.
+   Target: the same functions through charybdis and Scylla with no edits,
+   proved by the ledger. If the report in 2 shows this is out of reach,
+   stop and record why; that is the time box.
+4. **Slice output.** Emit only the translatable slice as regular C, with
+   the boundary to the remaining C stated. Needs a design decision on which
+   side calls which.
+5. **Passes by measured frequency** on the real projects, most common
+   rewritable rule first (today: structured `goto`, R-ASSIGN-LVALUE,
+   strings beyond `printf` formats, R-FIELD-ARRAY).
+6. **`charybdis verify`**: build the user's original and the Rust, run a
+   command the user supplies on both, compare.
+7. **Solver-backed proofs**, as described above, once a slice needs them.
+
+Not on the roadmap: C++ (Scylla reads C only, and transpiler5 covers that
+ground), whole-program translation of applications, and optimization
+backends without a posed problem.
