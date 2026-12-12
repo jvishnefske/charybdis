@@ -162,6 +162,7 @@ fn pexpr(e: &Expr, min: u8) -> String {
                 format!("{{ {} }}", es.join(", "))
             }
         }
+        ExprKind::UnionInit(field, x) => format!("{{ .{field} = {} }}", pexpr(x, 2)),
         ExprKind::CompoundLit(init) => format!("({}){}", e.ty, pexpr(init, 2)),
         ExprKind::ZeroInit => match e.ty.ty {
             Type::Int { .. }
@@ -376,10 +377,15 @@ pub fn signature(f: &Function) -> String {
         ps.push("void".into());
     }
     let decl = format!("{}({})", f.name, ps.join(", "));
+    // `inline` on a function with external linkage makes a C99 inline
+    // definition: no symbol is emitted, and a call the compiler does not
+    // inline fails to link. The linked program has exactly one definition
+    // of each function, so the keyword is kept only on `static` ones.
+    let inline = f.inline && f.storage == Storage::Static;
     format!(
         "{}{}{}",
         storage(f.storage),
-        if f.inline { "inline " } else { "" },
+        if inline { "inline " } else { "" },
         f.ret.declare(&decl)
     )
 }
@@ -421,6 +427,9 @@ pub fn program(p: &Program) -> String {
         p.name
     )
     .unwrap();
+    for (name, value) in &p.feature_macros {
+        writeln!(out, "#define {}", format!("{name} {value}").trim_end()).unwrap();
+    }
     for i in &p.includes {
         writeln!(out, "#include <{i}>").unwrap();
     }
@@ -520,6 +529,26 @@ mod tests {
     }
 
     #[test]
+    fn feature_macros_come_first_and_union_initializers_name_the_member() {
+        let mut p = Program {
+            name: "demo".into(),
+            ..Program::default()
+        };
+        p.feature_macros.push(("_GNU_SOURCE".into(), String::new()));
+        p.feature_macros
+            .push(("_FILE_OFFSET_BITS".into(), "64".into()));
+        p.includes.push("stdio.h".into());
+        assert!(program(&p)
+            .contains("#define _GNU_SOURCE\n#define _FILE_OFFSET_BITS 64\n#include <stdio.h>\n"));
+        let u = Expr::new(
+            ExprKind::UnionInit("f".into(), Box::new(var("x"))),
+            QType::int(),
+            l(),
+        );
+        assert_eq!(expr(&u), "{ .f = x }");
+    }
+
+    #[test]
     fn literals_carry_their_type_suffix_and_escapes() {
         let ul = QType::new(Type::Int {
             signed: false,
@@ -612,5 +641,25 @@ mod tests {
         assert!(c.contains("typedef struct pt pt;\nstruct pt {\n  int x;\n};\n"));
         assert!(c.contains("static int f(void);\n"));
         assert!(c.contains("static int f(void)\n{\n  return RED;\n}\n"));
+    }
+
+    #[test]
+    fn inline_is_kept_only_where_it_cannot_remove_the_symbol() {
+        let mut f = Function {
+            name: "f".into(),
+            ret: QType::int(),
+            params: vec![],
+            variadic: false,
+            body: None,
+            storage: Storage::Static,
+            inline: true,
+            loc: l(),
+            system: false,
+        };
+        assert_eq!(signature(&f), "static inline int f(void)");
+        // bzip2's `__inline__ Int32 BZ2_indexIntoF(...)`: printed with the
+        // keyword it would be a C99 inline definition and not link at -O0.
+        f.storage = Storage::None;
+        assert_eq!(signature(&f), "int f(void)");
     }
 }

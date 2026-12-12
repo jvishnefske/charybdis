@@ -444,6 +444,10 @@ impl Checker<'_> {
             ExprKind::SizeofType(t) => self.sizeof_ok(t, &e.loc),
             ExprKind::SizeofExpr(x) => self.sizeof_ok(&x.ty, &e.loc),
             ExprKind::InitList(es) => es.iter().for_each(|x| self.init(x)),
+            ExprKind::UnionInit(_, x) => {
+                self.err("R-UNION", &e.loc, "union initializer");
+                self.init(x);
+            }
             ExprKind::CompoundLit(init) => {
                 if matches!(self.p.resolve(&e.ty).ty, Type::Array(..)) {
                     self.err("R-COMPOUND-LIT", &e.loc, "array compound literal");

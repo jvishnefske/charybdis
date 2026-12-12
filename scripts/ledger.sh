@@ -7,4 +7,4 @@ if [ "${1:-}" = "--update" ]; then
   export CHARYBDIS_UPDATE_LEDGER=1
 fi
 mkdir -p corpus/ledger
-cargo test -p charybdis --test ledger -- --nocapture --test-threads 1
+cargo test -p charybdis --test ledger --test projects -- --nocapture --test-threads 1

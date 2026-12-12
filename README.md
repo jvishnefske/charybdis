@@ -26,26 +26,37 @@ column.
 | Corpus | Programs | Rewrite keeps behaviour | In the subset | Rust runs identically | Command |
 |---|---|---|---|---|---|
 | Scylla's own unit tests | 9 | 9 | 9 | 9 | `./scripts/ledger.sh` |
-| Hand-written (`corpus/programs`) | 4 | 4 | 4 | 4 | `./scripts/ledger.sh` |
-| c-testsuite `single-exec` | 220 | 195 | 135 | 133 | `./scripts/ledger.sh` |
+| Hand-written (`corpus/programs`) | 5 | 5 | 4 | 4 | `./scripts/ledger.sh` |
+| c-testsuite `single-exec` | 220 | 198 | 136 | 134 | `./scripts/ledger.sh` |
 | the same 220 through Scylla alone | 220 | | | 77, and 1 wrong | `./scripts/scylla-alone.sh` |
 
 No program is miscompiled by a rewrite; the ledger cannot record one.
 
+Real projects, unmodified upstream sources (`cargo test --test projects`):
+
+| Project | Units | Linked and written back as one C file | After every rewrite pass | Findings left before the subset |
+|---|---|---|---|---|
+| bzip2 1.0.8 | 8 | behaves like the original | behaves like the original | 1,856 of 2,092 |
+| zlib 1.3.2 | 15 | behaves like the original | behaves like the original | 1,925 of 2,593 |
+
+"Behaves like the original": built with clang and compared on stdout and
+exit code over eight scenarios each (compression levels, round trip,
+truncated and foreign input, zlib's own API self-test).
+
 | Piece | State |
 |---|---|
-| Front end: clang JSON AST, `compile_commands.json` or `make -n`, cross-unit linking | works on the corpora above |
-| `check-regular`: Scylla's input language as a checker, 47 rules, each tied to Scylla's source | validated against real Scylla on 22 accepted and 49 rejected samples |
+| Front end: clang JSON AST, `compile_commands.json` or `make -n`, cross-unit linking | works on the corpora and the two projects above |
+| `check-regular`: Scylla's input language as a checker, 47 rules, each tied to Scylla's source | validated against real Scylla on 22 accepted and 50 rejected samples |
 | Ten rewrite passes (switch shapes, side effects, mutable globals, `printf`, initializers, promotions, `for`/`continue`) | each proved by the ledger |
 | Workarounds for ten Scylla defects, five of which produce wrong Rust | each has a sample that still reproduces it |
 
 ## Limits
 
-- **Real projects do not get through yet.** On unmodified bzip2 1.0.8,
-  zlib 1.3.2 and Lua 5.4.7 every unit is read (2 to 10 s), but the merged C
-  that `emit` writes does not compile, and `regularize` leaves 1,863
-  findings on bzip2 and 1,927 on zlib. The defects are listed in
-  [docs/product.md](docs/product.md).
+- **No real project reaches Rust.** bzip2 and zlib survive linking and
+  rewriting unchanged in behaviour, but about 1,900 findings each remain,
+  and roughly half are things Scylla cannot express at all. Lua 5.4.7 does
+  not get through the front end yet (computed `goto`, `offsetof`, `va_arg`,
+  statement expressions). See [docs/product.md](docs/product.md).
 - **Scylla's language is small.** No null pointers, strings, `goto`,
   unions, bit-fields, pointer casts or comparisons, calls through function
   pointers, or libc beyond `memcpy`, `memset`, `malloc`, `calloc`, `free`,
@@ -89,6 +100,9 @@ make -n > make.log
 charybdis compdb make.log > compile_commands.json
 charybdis check-regular .
 ```
+
+When one build makes several programs, each with its own `main`, leave the
+others out: `charybdis check-regular . --exclude luac.c`.
 
 To go on to Rust and to run the end-to-end checks, use the shell that has
 Scylla:

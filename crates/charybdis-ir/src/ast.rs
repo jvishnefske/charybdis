@@ -283,6 +283,8 @@ pub enum ExprKind {
     SizeofExpr(Box<Expr>),
     /// Braced initializer in semantic form: one entry per field or element.
     InitList(Vec<Expr>),
+    /// Initializer of a union: `{ .field = value }`.
+    UnionInit(String, Box<Expr>),
     /// `(type){ ... }`.
     CompoundLit(Box<Expr>),
     /// Zero value of the node's type (implicit in a partial initializer).
@@ -335,6 +337,7 @@ impl Expr {
                 args.iter().for_each(f);
             }
             ExprKind::InitList(es) => es.iter().for_each(f),
+            ExprKind::UnionInit(_, x) => f(x),
             ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
             | ExprKind::CharLit(_)
@@ -369,6 +372,7 @@ impl Expr {
                 args.iter_mut().for_each(f);
             }
             ExprKind::InitList(es) => es.iter_mut().for_each(f),
+            ExprKind::UnionInit(_, x) => f(x),
             ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
             | ExprKind::CharLit(_)
@@ -748,6 +752,10 @@ pub struct Program {
     pub globals: Vec<Global>,
     /// Project functions and the external functions they reference.
     pub functions: Vec<Function>,
+    /// Feature-test macros (`_GNU_SOURCE`, `_FILE_OFFSET_BITS`, ...) the
+    /// project defines, with their values: the system headers below declare
+    /// different things without them.
+    pub feature_macros: Vec<(String, String)>,
     /// System headers the project includes directly, e.g. `stdint.h`.
     pub includes: Vec<String>,
     /// Project-local headers the output includes, e.g. `charybdis_rt.h`.

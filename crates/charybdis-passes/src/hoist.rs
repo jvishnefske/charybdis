@@ -381,6 +381,7 @@ impl Hoist<'_> {
                 arrow,
             },
             ExprKind::CompoundLit(x) => ExprKind::CompoundLit(Box::new(self.value(*x, pre))),
+            ExprKind::UnionInit(f, x) => ExprKind::UnionInit(f, Box::new(self.value(*x, pre))),
             // `sizeof` does not evaluate its operand; leaves have nothing to do.
             other => other,
         };

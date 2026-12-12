@@ -4,21 +4,21 @@ Written 2026-12-12, after taking the repository over. It answers four
 questions: is there a product here (PMF), what is it like to use (UX), what
 is it like to work on (DX), and what follows. Every number names the
 command that produced it; "measured" means run in this repository at the
-commit that added this file, with Scylla `416af8c` and rustc 1.96.1.
+commit that last changed this file, with Scylla `416af8c` and rustc 1.96.1.
 
 ## Verdict
 
 - **The pipeline works and adds measurable value over Scylla alone, on
   small programs.** On c-testsuite (220 single-file programs) Scylla alone
   yields correct Rust for 77 and silently wrong Rust for 1; with charybdis
-  in front it is 133 and 0.
-- **It does not work on real projects yet, and most of the gap is not
-  charybdis's to close.** On bzip2, zlib and Lua the front end reads every
-  translation unit in seconds, but the merged C it emits does not compile,
-  and after regularization about 1,900 findings remain on bzip2 alone (1,863). The
+  in front it is 134 and 0.
+- **Real projects survive the front end and every rewrite, and still end
+  far outside the subset.** Unmodified bzip2 and zlib are linked, rewritten
+  and written back as C that behaves exactly like the original build; CI
+  checks it. But 1,856 findings remain on bzip2 and 1,925 on zlib, and the
   largest groups (null pointers, pointer casts, pointer comparisons, libc
-  calls) are things Scylla's memory model cannot express, not shapes a
-  rewrite can fix.
+  calls, unions) are things Scylla's memory model cannot express, not
+  shapes a rewrite can fix. Lua does not get through the front end yet.
 - **Scylla is a narrow niche and an unmaintained research artifact.** Its
   README says so; its last commit is 2026-04-07. It is a sound target for
   array-and-integer kernels (crypto, hashes, codecs, binary parsers) and a
@@ -78,42 +78,50 @@ Value added on small programs (measured):
 | c-testsuite, 220 programs | Correct Rust | Wrong Rust | Command |
 |---|---|---|---|
 | Scylla alone, unmodified C | 77 | 1 (00105 hangs) | `nix develop .#e2e -c ./scripts/scylla-alone.sh` |
-| charybdis, then Scylla | 133 | 0 | `nix develop .#e2e -c ./scripts/ledger.sh` |
+| charybdis, then Scylla | 134 | 0 | `nix develop .#e2e -c ./scripts/ledger.sh` |
 
-76 programs pass both ways, 57 pass only with charybdis, and 1 (00045, a
+76 programs pass both ways, 58 pass only with charybdis, and 1 (00045, a
 global read through a pointer) passes only without it: the checker's
 R-GLOBAL-MUT rule is stricter than Scylla there. The checker alone predicts
 the first row closely: it accepts 78 of the 220 unmodified programs.
 
-Real projects (measured, `charybdis check-regular <dir>` and
-`charybdis regularize <dir> -o out --partial` on unmodified upstream
-tarballs, compilation database from `make -n` through `charybdis compdb`):
+Real projects (measured on unmodified upstream sources, compilation
+database from `make -n` through `charybdis compdb`; bzip2 and zlib are
+flake inputs and `cargo test --test projects` repeats the measurement):
 
-| Project | Units | Read in | Findings before | Findings after rewriting | Emitted C compiles |
+| Project | Units | Findings before | After rewriting | Merged C behaves like the original | Rewritten C behaves like the original |
 |---|---|---|---|---|---|
-| bzip2 1.0.8 | 8 | 2.0 s | 2,099 | 1,863 | no |
-| zlib 1.3.2 | 15 | 2.9 s | 2,595 | 1,927 | no |
-| Lua 5.4.7 | 34 | 10.2 s | 8,884 | not reached | no |
+| bzip2 1.0.8 | 8 | 2,092 | 1,856 | yes, 8 scenarios | yes |
+| zlib 1.3.2 | 15 | 2,593 | 1,925 | yes, 8 scenarios | yes |
+| Lua 5.4.7 (`--exclude luac.c`) | 33 | 8,183 | 5,371 | does not compile | does not compile |
+
+Reading and checking takes 2 s for bzip2 and 3 s for zlib and Lua.
 
 What is left on bzip2 after rewriting, by rule: R-PTRCAST 238,
 R-ASSIGN-LVALUE 228, R-GLOBAL-MUT 187, R-STRING 186, R-NULL 186,
 R-EXTERN-FN 168, R-PTR-CMP 150, R-GOTO 130, R-EXTERN-GLOBAL 125,
-R-VARIADIC 106, and 159 in smaller groups. Roughly half (casts, null,
-pointer comparison, libc functions and globals, function pointers) are
-limits of the target, not of the rewriting.
+R-VARIADIC 106, and 152 in smaller groups. On zlib: R-UNION 640,
+R-PTRCAST 272, R-NULL 252, R-PTR-CMP 157, R-ASSIGN-LVALUE 146, and 458 in
+smaller groups. Roughly half (casts, null, pointer comparison, libc
+functions and globals, function pointers, unions) are limits of the target,
+not of the rewriting.
 
-Why the emitted C does not compile (each is a front-end defect found by
-these runs, none by the existing corpus):
+When this evaluation was first written no real project produced C that
+compiled. The corpus of small programs had hidden eight front-end defects,
+all found by running these three projects and all fixed since: function
+types with `__attribute__((noreturn))`; records defined inside records;
+union initializers; feature-test macros lost, so that `off64_t` was
+undeclared; `va_list` parameters; a non-`static` `inline` function emitted
+without a symbol (found only by building at `-O0`); a global emitted before
+a `static` its initializer names; and system headers taken for project
+code when the compilation database was named by a bare file name. A build
+that makes two programs (Lua) is now reported as such and narrowed with
+`--exclude`.
 
-- a function type with `__attribute__((noreturn))` is printed as
-  `static void (void) __attribute__((noreturn)) f(void);` (bzip2);
-- system typedefs such as `off64_t` are used but not declared, and nested
-  or anonymous records are not modelled (zlib, 636 R-UNSUPPORTED findings);
-- a build that produces two executables is linked as one program, so the
-  second `main` is a duplicate definition, and a struct defined in a header
-  is reported as conflicting with itself (Lua);
-- `charybdis check-regular compile_commands.json` with a relative path
-  treats every system header as project code (430 findings in glibc).
+What still stops Lua's merged C from compiling: computed `goto` (161
+nodes, a GNU extension Lua can be built without), `offsetof` (21),
+`va_arg` (15), statement expressions (4), a struct declared inside a
+function (1), and a member reached through a glibc macro (1).
 
 ### Scylla's limits
 
@@ -140,7 +148,7 @@ From its source at the pinned commit and its README:
 That there is C which is (a) outside Scylla's subset as written, (b) inside
 it after behaviour-preserving rewriting, and (c) owned by someone who wants
 Scylla's Rust in particular. The band between (a) and (b) is where
-charybdis has a reason to exist. On c-testsuite it is 57 programs of 220.
+charybdis has a reason to exist. On c-testsuite it is 58 programs of 220.
 On real code it is unmeasured: nothing yet reports how many *functions* of
 bzip2 are regular after rewriting, only how many findings remain. Measuring
 that is the first roadmap item, because the answer decides the product.
@@ -195,7 +203,7 @@ What is wrong with it:
 - **The last step is the user's.** "Passes the same tests" is checked by
   the ledger for corpus programs, not for the user's project; there is no
   `charybdis verify` that builds both and compares.
-- **On a real project the report is a wall.** 2,099 lines for bzip2, in
+- **On a real project the report is a wall.** 2,092 lines for bzip2, in
   file order, with no summary by rule or by function and no statement of
   what could be translated today.
 - **All or nothing.** One finding anywhere and nothing is written (short of
@@ -211,8 +219,8 @@ Measured on this machine (20 threads):
 
 | Step | Time |
 |---|---|
-| Clean build and all 72 tests (`cargo test --workspace`) | 33 s |
-| Coverage gate (`./scripts/coverage.sh`) | 37 s |
+| Clean build and all 94 tests (`cargo test --workspace`) | 47 s |
+| Coverage gate (`./scripts/coverage.sh`) | 33 s |
 | `nix flake check` | 88 s |
 | CI, five jobs, wall clock | under 2 min |
 | End-to-end ledger with Scylla (`./scripts/ledger.sh`, 233 programs) | 17 to 31 s |
@@ -239,12 +247,14 @@ What is not:
   5.0, clangml, LLVM 15, KaRaMeL), which no binary cache holds. A
   contributor without it cannot update the Rust column, and CI never runs
   the Scylla stages; it only checks the recorded column for consistency.
-- `hoist` and `switches`, the two most intricate passes, have 74 % and 70 %
-  line coverage and no unit tests; they are held up by ledger programs.
-- The corpus is small programs. Nothing in CI would have caught any of the
-  four real-project defects above.
-- The CLI has 48 % line coverage; `regularize`, `emit`, `compdb` and
-  `ledger` are not exercised as commands by any test.
+- `hoist` and `switches`, the two most intricate passes, have 86 % and 72 %
+  line coverage and no unit tests; they are held up by the ledger programs
+  and, since the real-project tests, by bzip2 and zlib.
+- Until the real-project tests the corpus was small programs only, and
+  nothing in CI could have caught any of the eight front-end defects
+  above. Two projects are not many: every new one has found something.
+- The `ledger` command is not exercised as a command by any test (the
+  tests call the library underneath it).
 
 ## Decision on `charybdis-solve`
 
@@ -255,8 +265,9 @@ and a derivative-free minimizer (`argmin` Nelder-Mead), with five tests.
 - **Nothing called it and nothing in this evaluation would.** There was no
   partitioner, no SMT backend and no cost model; the trait was an interface
   designed before any problem to pose to it.
-- **The product's bottleneck is elsewhere.** No real project gets through
-  the front end. The first partitioning the product needs (roadmap 2) is a
+- **The product's bottleneck is elsewhere.** When the decision was taken
+  no real project got through the front end; two do now, and neither is
+  near the subset. The first partitioning the product needs (roadmap 2) is a
   reachability closure over the call graph with the checker's verdict on
   each node, which needs no solver.
 - **Cost without function:** 43 new packages in `Cargo.lock`, against 31
@@ -289,11 +300,11 @@ between a real slice and Scylla.
 In priority order. Each item ends in a number the ledger or a script
 records.
 
-1. **Front end on real projects.** Fix the four defects above; add a link
-   stage to the ledger: the merged C of a real multi-file project must
-   compile and behave like the original build. bzip2 first (compress and
-   decompress a fixed input, compare bytes), pinned as a flake input like
-   c-testsuite.
+1. **Front end on real projects.** Done for bzip2 and zlib: the merged and
+   the rewritten C of both build and behave like the original, as a test
+   (`tests/projects.rs`, `corpus/ledger/projects.txt`). Open: Lua (the six
+   constructs listed under Evidence), and more projects, since each one so
+   far has found defects the small corpus hid.
 2. **`charybdis report`.** Per function: regular, regular after rewriting,
    or blocked and by which rules; per rule: count, and whether a rewrite
    could remove it or the target cannot express it; and the largest set of

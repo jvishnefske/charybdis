@@ -46,7 +46,8 @@ reject R-LVALUE-EFFECT effectful_lvalue wrong:1
 reject R-PTRCAST pointer_reinterpret scylla-reject
 reject R-TYPEDEF array_typedef scylla-reject
 reject R-UNSUPPORTED statement_expression scylla-reject
-reject R-ANON-FIELD nested_member scylla-reject
+reject R-TAG-TYPEDEF nested_record scylla-reject
+reject R-ANON-FIELD anonymous_member scylla-reject
 reject R-SWITCH-SHAPE statement_before_case scylla-reject
 accept - lvalue_shapes ok
 accept - call_positions ok

@@ -502,7 +502,11 @@ impl Parser {
 /// Anything outside the modelled grammar becomes [`Type::Unknown`].
 pub fn parse_type(s: &str) -> QType {
     let unknown = || QType::new(Type::Unknown(s.to_string()));
-    let Some(toks) = lex(s) else {
+    // clang prints `void (int) __attribute__((noreturn))` for a function that
+    // does not return. The attribute changes no behaviour, so it is dropped;
+    // every other attribute keeps the type unmodelled.
+    let plain = s.replace(" __attribute__((noreturn))", "");
+    let Some(toks) = lex(&plain) else {
         return unknown();
     };
     let mut p = Parser { toks, pos: 0 };
@@ -578,6 +582,22 @@ mod tests {
                 tag: "(unnamed struct at /a/b.c:3:9)".into()
             }
         );
+    }
+
+    #[test]
+    fn noreturn_is_dropped_and_other_attributes_stay_unmodelled() {
+        assert_eq!(
+            parse_type("void (int) __attribute__((noreturn))").declare("die"),
+            "void die(int)"
+        );
+        assert_eq!(
+            parse_type("void (*)(void) __attribute__((noreturn))").declare("h"),
+            "void (*h)(void)"
+        );
+        assert!(matches!(
+            parse_type("int __attribute__((vector_size(16)))").ty,
+            Type::Unknown(_)
+        ));
     }
 
     #[test]
