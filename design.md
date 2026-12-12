@@ -143,6 +143,7 @@ the original and the rewritten program and compares stdout and exit code.
 | LED-2 | A program counts as regular only if the checker accepts the program in memory and the emitted file parsed again. | `tests/ledger.rs` |
 | LED-3 | With Scylla (`nix develop .#e2e`), every regular program is translated, built with rustc and run, and the result compared with the original's. | `tests/ledger.rs` with `CHARYBDIS_E2E=1`; `scripts/ledger.sh` |
 | LED-4 | The ledger is a two-way ratchet: a program that gets less far fails, and so does one that gets further without the ledger being updated. Without Scylla the recorded Rust column is carried over only for programs whose C columns did not change. | `ledger::tests::ratchet_flags_regressions_progress_and_missing_rows`, `without_scylla_the_rust_column_is_kept_or_marked_unknown`, `ledger_text_round_trips` |
+| LED-5 | The Scylla-alone baseline (unmodified programs through Scylla and rustc) is recorded for every c-testsuite program. | `scripts/scylla-alone.sh` (needs Scylla), recorded in `corpus/ledger/c-testsuite-scylla-alone.txt`; `tests/ledger.rs::scylla_alone_baseline_covers_the_corpus` |
 
 The Rust stage runs locally in the e2e shell, not in CI: the Scylla closure
 (OCaml 5.0, clangml, LLVM 15, KaRaMeL) is built from source by Scylla's own

@@ -9,7 +9,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Every tool (rustc, clippy, rustfmt, cargo-llvm-cov, clang) comes from
+# Every tool (rustc, clippy, rustfmt, cargo-llvm-cov, clang, shellcheck) comes from
 # the flake dev shell, so flake.lock pins all versions. Actions are pinned
 # by commit SHA.
 jobs:
@@ -50,6 +50,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - run: nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: nix develop -c shellcheck --severity=style scripts/*.sh
 
   flake:
     name: Flake check

@@ -7,7 +7,7 @@
 # Outcomes: ok (Rust returns 0), scylla-reject, rustc-reject, wrong:<exit>,
 # wrong:hang (the Rust did not finish in 10 s).
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d)
 out=corpus/subset/scylla-outcomes.txt
 
