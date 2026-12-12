@@ -163,6 +163,15 @@ and `test/minigzip.c`). The units come from `make -n` output through
 | PRJ-2 | The same holds after every rewrite pass (`regularize --partial`). A difference is a `MISCOMPILE`, fails always and cannot be recorded. | `tests/projects.rs::bzip2`, `zlib` |
 | PRJ-3 | The number of findings before and after rewriting is recorded per project as a two-way ratchet. | `corpus/ledger/projects.txt`, checked by the same tests |
 | PRJ-4 | Each scenario states what the original build must do (succeed, fail, or print given bytes), so three builds that fail alike do not pass. | `Expect` in `tests/projects.rs` |
+| PRJ-5 | The number of functions, and of those in the subset as written and after rewriting, is recorded per project; every function the report calls translatable is recorded with what real Scylla and rustc make of its slice (`ok`, `scylla-reject`, `rustc-reject`). Without Scylla the recorded stage is carried over; a change in the set fails. | `corpus/ledger/projects.txt`, `corpus/ledger/slices.txt`, checked by `tests/projects.rs::bzip2`, `zlib` |
+
+### Slices and the report (`charybdis-passes::slice`, `charybdis::report`)
+
+| Id | Requirement | Test |
+|---|---|---|
+| RPT-1 | The slice of a function is the function, the functions and globals it reaches through bodies and initializers, and the types those mention (through fields, typedefs and enumeration constants); a typedef that names a kept struct stays. The root becomes external; nothing else changes. | `slice::tests::*` (3) |
+| RPT-2 | `report` gives each defined function a verdict on its slice: in the subset as written, in it after the rewrite passes, or blocked with the rules that remain. `--entry <function>` cuts `check-regular`, `emit` and `regularize` down to the same slice, so a function reported as translatable is one `regularize --entry` writes without findings. | `report::tests::*` (2); `tests/projects.rs::report_and_entry_agree_on_what_can_be_translated` |
+| RPT-3 | A program without an entry point (a library, a slice) is written as a library crate. | `out::tests::a_program_without_an_entry_point_becomes_a_library_crate` |
 
 The Rust stage runs locally in the e2e shell, not in CI: the Scylla closure
 (OCaml 5.0, clangml, LLVM 15, KaRaMeL) is built from source by Scylla's own

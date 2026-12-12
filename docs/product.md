@@ -19,6 +19,11 @@ commit that last changed this file, with Scylla `416af8c` and rustc 1.96.1.
   largest groups (null pointers, pointer casts, pointer comparisons, libc
   calls, unions) are things Scylla's memory model cannot express, not
   shapes a rewrite can fix. Lua does not get through the front end yet.
+- **On real code the rewriting has added almost nothing so far.** Counted
+  per function with everything it calls, 27 of the 267 functions of bzip2
+  and zlib can be translated today and 23 of those need no rewriting. The
+  blockers are few and repeated, though, and two specific rewrites decide
+  whether bzip2's compression code is reachable (roadmap 4).
 - **Scylla is a narrow niche and an unmaintained research artifact.** Its
   README says so; its last commit is 2026-04-07. It is a sound target for
   array-and-integer kernels (crypto, hashes, codecs, binary parsers) and a
@@ -149,9 +154,31 @@ That there is C which is (a) outside Scylla's subset as written, (b) inside
 it after behaviour-preserving rewriting, and (c) owned by someone who wants
 Scylla's Rust in particular. The band between (a) and (b) is where
 charybdis has a reason to exist. On c-testsuite it is 58 programs of 220.
-On real code it is unmeasured: nothing yet reports how many *functions* of
-bzip2 are regular after rewriting, only how many findings remain. Measuring
-that is the first roadmap item, because the answer decides the product.
+
+On real code it is now measured, per function, each with everything it
+calls (`charybdis report`, recorded in `corpus/ledger/projects.txt` and
+`slices.txt`):
+
+| Project | Functions | In the subset as written | Added by rewriting | Blocked | Of the translatable, Scylla accepts and rustc builds |
+|---|---|---|---|---|---|
+| bzip2 1.0.8 | 108 | 14 | 1 | 93 | 14 of 15 |
+| zlib 1.3.2 | 159 | 9 | 3 | 147 | 10 of 12 |
+| Lua 5.4.7 (`--exclude luac.c`) | 1,087 | 10 | 16 | 1,061 | not run |
+
+The band is 4 functions of 267 on the two projects under test, and 16 of
+1,087 on Lua (measured once by hand, 13 s). Everything translatable is a
+leaf or a pair of functions, and the three that Scylla refuses are one
+defect (see roadmap 3). The assumption does not hold on these projects as
+the passes stand.
+
+It is not the end of the argument, because the blockers are few and
+repeated. The slices of bzip2's compression entry points have, after
+rewriting: `BZ2_hbMakeCodeLengths` 7 findings, all from one
+`fprintf(stderr, ...)`; `BZ2_blockSort` 41, of which 37 are such
+diagnostics; `BZ2_compressBlock` 146, of which 70 are diagnostics and 70
+are assignments of the form `s->field[i] = v` (R-ASSIGN-LVALUE). Two
+rewrites, diagnostics to the runtime and that assignment shape, decide
+whether the benchmark below is reachable.
 
 ### If Scylla is the wrong target
 
@@ -203,12 +230,14 @@ What is wrong with it:
 - **The last step is the user's.** "Passes the same tests" is checked by
   the ledger for corpus programs, not for the user's project; there is no
   `charybdis verify` that builds both and compares.
-- **On a real project the report is a wall.** 2,092 lines for bzip2, in
-  file order, with no summary by rule or by function and no statement of
-  what could be translated today.
-- **All or nothing.** One finding anywhere and nothing is written (short of
-  `--partial`, whose output Scylla will refuse). Real projects need "this
-  slice is ready, that one is not".
+- **`check-regular` on a real project is a wall**: 2,092 lines for bzip2.
+  `charybdis report` is the summary: per function, in the subset, in it
+  after rewriting, or blocked and by which rules, and the list of what
+  can be translated today.
+- **Whole programs are all or nothing**, so the unit of work is a
+  function: `regularize --entry <function>` writes that function and what
+  it calls as a library crate. What is missing is the other half: the
+  rest of the program calling the Rust.
 - **A rule id is not an explanation.** `[R-CALL-OPERAND]` needs the subset
   document open next to it; there is no `charybdis explain <rule>`.
 - **Scylla itself is hard to get**: see DX.
@@ -219,7 +248,7 @@ Measured on this machine (20 threads):
 
 | Step | Time |
 |---|---|
-| Clean build and all 96 tests (`cargo test --workspace`) | 47 s |
+| Clean build and all 103 tests (`cargo test --workspace`) | 47 s |
 | Coverage gate (`./scripts/coverage.sh`) | 33 s |
 | `nix flake check` | 88 s |
 | CI, five jobs, wall clock | under 2 min |
@@ -276,7 +305,8 @@ and a derivative-free minimizer (`argmin` Nelder-Mead), with five tests.
   no real project got through the front end; two do now, and neither is
   near the subset. The first partitioning the product needs (roadmap 2) is a
   reachability closure over the call graph with the checker's verdict on
-  each node, which needs no solver.
+  each node, which needs no solver (and has since been built that way:
+  `charybdis_passes::slice`).
 - **Cost without function:** 43 new packages in `Cargo.lock`, against 31
   today.
 - The interface would not have survived contact with a use: bounds stored
@@ -312,26 +342,41 @@ records.
    (`tests/projects.rs`, `corpus/ledger/projects.txt`). Open: Lua (the six
    constructs listed under Evidence), and more projects, since each one so
    far has found defects the small corpus hid.
-2. **`charybdis report`.** Per function: regular, regular after rewriting,
-   or blocked and by which rules; per rule: count, and whether a rewrite
-   could remove it or the target cannot express it; and the largest set of
-   functions closed under calls that is translatable today. This is the
-   measurement the riskiest assumption needs, and the first form of the
-   partitioner.
-3. **The benchmark: bzip2's compression side from unmodified 1.0.8.**
+2. **`charybdis report` and slices.** Done: `report` judges every function
+   with everything it calls, `--entry <function>` writes that slice, and
+   the tests record both for bzip2 and zlib, with what real Scylla and
+   rustc make of each translatable function. This is the partitioner in
+   its first form: reachability over the call graph, no solver.
+3. **The functions Scylla translates itself** (`malloc`, `calloc`, `free`,
+   `memcpy`, `memset`, `exit`). Found by validating the slices: the three
+   that Scylla refuses all call `malloc` or `free`. The checker accepts
+   the calls, but no output with them can work today. Scylla stops at
+   `<stdlib.h>` itself, so the functions must be declared by their own
+   prototypes instead; the conversions to and from `void *` that these
+   calls imply are reported as R-PTRCAST although Scylla matches exactly
+   those shapes (`T *x = malloc(n * sizeof(T))`, `memcpy(d, s, n *
+   sizeof(T))`); and two of them are unsound in Scylla and must be
+   refused or rewritten: `memset` fills elements where C fills bytes, and
+   `exit(n)` becomes a panic. Read from Scylla's source
+   (`lib/ClangToAst.ml:1160-1232, 1592-1607, 1685-1757`); the header
+   failure is measured, the two unsound cases are not yet.
+4. **The benchmark: bzip2's compression side from unmodified 1.0.8.**
    Scylla's authors got those five files through by hand-editing a fork.
-   Target: the same functions through charybdis and Scylla with no edits,
-   proved by the ledger. If the report in 2 shows this is out of reach,
-   stop and record why; that is the time box.
-4. **Slice output.** Emit only the translatable slice as regular C, with
-   the boundary to the remaining C stated. Needs a design decision on which
-   side calls which.
-5. **Passes by measured frequency** on the real projects, most common
-   rewritable rule first (today: structured `goto`, R-ASSIGN-LVALUE,
-   strings beyond `printf` formats, R-FIELD-ARRAY).
-6. **`charybdis verify`**: build the user's original and the Rust, run a
+   Target: `BZ2_hbMakeCodeLengths`, `BZ2_blockSort` and
+   `BZ2_compressBlock` in `corpus/ledger/slices.txt` with `ok`, no edits.
+   What stands in the way is measured (see "Riskiest assumption"): a pass
+   that lowers `fprintf(stderr, ...)` to the runtime as `printf` already
+   is, and one for `s->field[i] = v`. If those two do not move the three
+   functions, stop and record why; that is the time box.
+5. **The other half of a slice.** The rest of the program has to call the
+   Rust. Needs a design decision on which side calls which, and on who
+   owns the state of a library function (today such a function is
+   blocked: its globals cannot become a local).
+6. **Passes by measured frequency** on the real projects after 4
+   (structured `goto`, strings as data, R-FIELD-ARRAY).
+7. **`charybdis verify`**: build the user's original and the Rust, run a
    command the user supplies on both, compare.
-7. **Solver-backed proofs**, as described above, once a slice needs them.
+8. **Solver-backed proofs**, as described above, once a slice needs them.
 
 Not on the roadmap: C++ (Scylla reads C only, and transpiler5 covers that
 ground), whole-program translation of applications, and optimization

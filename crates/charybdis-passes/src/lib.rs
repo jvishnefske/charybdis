@@ -9,6 +9,7 @@ pub mod io;
 pub mod loops;
 pub mod pipeline;
 pub mod simple;
+pub mod slice;
 pub mod state;
 pub mod switches;
 pub mod util;

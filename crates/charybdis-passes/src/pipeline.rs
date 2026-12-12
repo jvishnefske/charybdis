@@ -1,9 +1,8 @@
 //! The regularization pipeline: every rewrite pass in order, then the
 //! whole-program clean-up, then the checker as the judge.
 
-use crate::{canon, check, hoist, io, loops, simple, state, switches};
+use crate::{canon, check, hoist, io, loops, simple, slice, state, switches};
 use charybdis_ir::*;
-use std::collections::BTreeSet;
 
 /// Headers that only declare types; they stay included whatever happens to
 /// the functions.
@@ -23,18 +22,6 @@ pub struct Report {
     pub remaining: Vec<Diagnostic>,
 }
 
-fn refs_in(e: &Expr, out: &mut Vec<String>) {
-    e.walk(&mut |x| {
-        if let ExprKind::Ref {
-            name,
-            kind: RefKind::Func | RefKind::Global,
-        } = &x.kind
-        {
-            out.push(name.clone());
-        }
-    });
-}
-
 /// WP-1 dead symbol elimination and internalization.
 ///
 /// With a `main`, the program is closed: whatever `main` cannot reach is
@@ -44,7 +31,6 @@ fn refs_in(e: &Expr, out: &mut Vec<String>) {
 /// called are dropped from the include list.
 pub fn dce(p: &mut Program) -> Vec<String> {
     let closed = p.function("main").is_some_and(|f| f.body.is_some());
-    let mut live: BTreeSet<String> = BTreeSet::new();
     let mut work: Vec<String> = Vec::new();
     for f in p.defined_functions() {
         if (closed && f.name == "main") || (!closed && f.storage != Storage::Static) {
@@ -59,17 +45,7 @@ pub fn dce(p: &mut Program) -> Vec<String> {
                 .map(|g| g.var.name.clone()),
         );
     }
-    while let Some(n) = work.pop() {
-        if !live.insert(n.clone()) {
-            continue;
-        }
-        if let Some(b) = p.function(&n).and_then(|f| f.body.as_ref()) {
-            b.walk(&mut |s| s.for_each_expr(|e| refs_in(e, &mut work)));
-        }
-        if let Some(i) = p.global(&n).and_then(|g| g.var.init.as_ref()) {
-            refs_in(i, &mut work);
-        }
-    }
+    let live = slice::reachable(p, work);
     let mut removed = Vec::new();
     p.functions.retain(|f| {
         let keep = live.contains(&f.name);

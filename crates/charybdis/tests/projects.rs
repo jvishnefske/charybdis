@@ -319,40 +319,148 @@ fn check(spec: &Spec) {
     // A behaviour difference is a miscompile: it fails here and can never
     // be recorded.
     assert!(failures.is_empty(), "MISCOMPILE: {}", failures.join("; "));
+
+    // PRJ-5: the per-function report, and what real Scylla and rustc make
+    // of every function it calls translatable.
+    let project = charybdis_frontend::project::open(&dir, &[]).unwrap();
+    let (program, diags) = charybdis_frontend::load(&project).unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let report = charybdis::report::analyse(&program);
+    let (regular, rewritable, blocked) = charybdis::report::totals(&report);
+    assert_eq!(regular + rewritable + blocked, report.len());
+    let slices = slice_rows(spec.name, &program, &report, &work);
     let _ = std::fs::remove_dir_all(&work);
 
     let row = format!(
-        "{} {} equiv equiv {} {}",
+        "{} {} equiv equiv {} {} {} {regular} {rewritable}",
         spec.name,
         spec.units.len(),
         findings(&before),
-        findings(&after)
+        findings(&after),
+        report.len(),
     );
-    // The projects run as parallel tests and share one ledger file.
+    record(
+        "projects.txt",
+        "# charybdis project ledger (crates/charybdis/tests/projects.rs)\n\
+         # name units merged-c rewritten-c findings-before findings-after \
+         functions regular-as-written regular-after-rewriting\n",
+        spec.name,
+        vec![row],
+    );
+    record(
+        "slices.txt",
+        "# functions `charybdis report` calls translatable, each with everything it calls\n\
+         # project function verdict rust-stage   (ok: Scylla accepts the slice and rustc \
+         builds it; ?: not run with Scylla yet)\n",
+        spec.name,
+        slices,
+    );
+}
+
+/// One row per translatable function: `project function verdict rust`.
+/// With Scylla (`CHARYBDIS_E2E=1`) the Rust stage is run; without it the
+/// recorded stage is carried over for a function whose verdict did not
+/// change, and is `?` for one that is new.
+fn slice_rows(
+    project: &str,
+    program: &charybdis_ir::Program,
+    report: &[charybdis::report::FunctionReport],
+    work: &Path,
+) -> Vec<String> {
+    use charybdis::report::Verdict;
+    let with_scylla = std::env::var("CHARYBDIS_E2E").is_ok_and(|v| v == "1");
+    let recorded = std::fs::read_to_string(common::repo().join("corpus/ledger/slices.txt"))
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    for f in report {
+        let verdict = match f.verdict {
+            Verdict::Regular => "regular",
+            Verdict::Rewritable => "rewritable",
+            Verdict::Blocked(_) => continue,
+        };
+        let key = format!("{project} {} {verdict} ", f.name);
+        let rust = if with_scylla {
+            rust_stage(program, &f.name, work).to_string()
+        } else {
+            recorded
+                .lines()
+                .find_map(|l| l.strip_prefix(&key))
+                .unwrap_or("?")
+                .to_string()
+        };
+        rows.push(format!("{key}{rust}"));
+    }
+    rows.sort();
+    rows
+}
+
+/// What `regularize --entry <function>` writes, through real Scylla and
+/// rustc (as a library crate: a slice has no `main` to run).
+fn rust_stage(program: &charybdis_ir::Program, function: &str, work: &Path) -> &'static str {
+    let mut slice = charybdis_passes::slice::slice(program, function).unwrap();
+    slice.name = function.to_string();
+    let rewritten = charybdis_passes::pipeline::regularize(&mut slice);
+    assert!(rewritten.remaining.is_empty(), "{function} is not regular");
+    let out = work.join(format!("slice-{function}"));
+    let module = charybdis::out::write_project(&slice, rewritten.uses_runtime, &out).unwrap();
+    let quiet = |c: &mut Command| {
+        c.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let mut scylla = Command::new("scylla");
+    scylla
+        .current_dir(&out)
+        .args(charybdis::out::scylla_args(&module));
+    if !quiet(&mut scylla) || !out.join(format!("rust/src/{module}.rs")).is_file() {
+        return "scylla-reject";
+    }
+    let mut rustc = Command::new("rustc");
+    rustc
+        .args([
+            "--edition",
+            "2021",
+            "--crate-type",
+            "lib",
+            "-A",
+            "warnings",
+            "-o",
+        ])
+        .arg(out.join("slice.rlib"))
+        .arg(out.join("rust/src/lib.rs"));
+    if quiet(&mut rustc) {
+        "ok"
+    } else {
+        "rustc-reject"
+    }
+}
+
+/// Checks the rows of one project against a ledger file, or records them
+/// when `CHARYBDIS_UPDATE_LEDGER=1`.
+fn record(file: &str, header: &str, project: &str, rows: Vec<String>) {
+    // The projects run as parallel tests and share the ledger files.
     static LEDGER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
-    let file = common::repo().join("corpus/ledger/projects.txt");
-    let recorded = std::fs::read_to_string(&file).unwrap_or_default();
+    let path = common::repo().join("corpus/ledger").join(file);
+    let recorded = std::fs::read_to_string(&path).unwrap_or_default();
+    let of_project = |l: &&str| l.split(' ').next() == Some(project);
     if std::env::var("CHARYBDIS_UPDATE_LEDGER").is_ok_and(|v| v == "1") {
-        let mut rows: Vec<String> = recorded
+        let mut all: Vec<String> = recorded
             .lines()
-            .filter(|l| !l.starts_with('#') && l.split(' ').next() != Some(spec.name))
+            .filter(|l| !l.starts_with('#') && !of_project(l))
             .map(str::to_string)
             .collect();
-        rows.push(row);
-        rows.sort();
-        let text = format!(
-            "# charybdis project ledger (crates/charybdis/tests/projects.rs)\n\
-             # name units merged-c rewritten-c findings-before findings-after\n\
-             {}\n",
-            rows.join("\n")
-        );
-        std::fs::write(&file, text).unwrap();
+        all.extend(rows);
+        all.sort();
+        std::fs::write(&path, format!("{header}{}\n", all.join("\n"))).unwrap();
         return;
     }
-    assert!(
-        recorded.lines().any(|l| l == row),
-        "measured `{row}`, recorded:\n{recorded}\nupdate with ./scripts/ledger.sh --update"
+    let was: Vec<&str> = recorded.lines().filter(of_project).collect();
+    assert_eq!(
+        was, rows,
+        "{file}: recorded (left) and measured (right) differ; \
+         update with `nix develop .#e2e -c ./scripts/ledger.sh --update`"
     );
 }
 
@@ -675,6 +783,75 @@ fn units_that_see_a_libc_function_differently_are_reported() {
         "{out}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// RPT-1, RPT-2: `report` judges each function with everything it calls,
+/// and `--entry` writes out exactly the slice the report judged.
+#[test]
+fn report_and_entry_agree_on_what_can_be_translated() {
+    let work = common::scratch("report");
+    let dir = work.join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lib.c"),
+        "typedef struct { int lo; int hi; } range;\n\
+         static int clamp(range r, int v) { if (v > r.hi) { return r.hi; } return v; }\n\
+         int scale(int v) {\n\
+         \x20 range r = { 0, 9 };\n\
+         \x20 switch (v) { case 1: return 10; }\n\
+         \x20 return clamp(r, v);\n\
+         }\n\
+         const char *name(void) { return \"x\"; }\n\
+         int user(void) { return name()[0] + scale(1); }\n",
+    )
+    .unwrap();
+    let d = dir.to_str().unwrap();
+
+    let (code, text, err) = cli(&["report", d]);
+    assert_eq!(code, 0, "{err}");
+    let line = |start: &str| {
+        text.lines()
+            .find(|l| l.trim_start().starts_with(start))
+            .unwrap_or_else(|| panic!("no line starting `{start}` in:\n{text}"))
+    };
+    assert_eq!(line("p:"), "p: 4 functions");
+    assert!(line("in the subset as written").ends_with(" 1"));
+    assert!(line("in the subset after rewriting").ends_with(" 1"));
+    assert!(line("blocked").ends_with(" 2"));
+    // `user` has no string of its own: it is blocked by what it calls.
+    assert!(line("R-STRING").contains("    2  shape"), "{text}");
+    assert!(line("scale").contains("2 function(s)") && line("scale").contains("after rewriting"));
+    assert!(line("clamp").contains("1 function(s)") && line("clamp").contains("as written"));
+
+    // The slice of `scale`: itself, `clamp`, the struct they use; no string.
+    let out = work.join("out");
+    let (code, said, err) = cli(&[
+        "regularize",
+        d,
+        "--entry",
+        "scale",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{said}{err}");
+    let c = std::fs::read_to_string(out.join("scale.c")).unwrap();
+    assert!(c.contains("int scale(int v)") && c.contains("clamp(") && c.contains("range"));
+    assert!(!c.contains("name") && !c.contains("user"), "{c}");
+    assert!(c.contains("default:"), "the rewrite ran on the slice:\n{c}");
+    // A slice has no `main`: the crate that hosts Scylla's output is a library.
+    let lib = std::fs::read_to_string(out.join("rust/src/lib.rs")).unwrap();
+    assert!(lib.contains("pub mod scale;"));
+
+    let (code, findings, _) = cli(&["check-regular", d, "--entry", "user"]);
+    assert_eq!(code, 1);
+    assert!(findings.contains("[R-STRING]"));
+    let (code, _, err) = cli(&["check-regular", d, "--entry", "nowhere"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--entry nowhere: the project does not define that function"));
+    let (code, _, err) = cli(&["check-regular", d, "--entry"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--entry needs a function"));
+    let _ = std::fs::remove_dir_all(&work);
 }
 
 /// RW-8: the globals of a library function outlive each call. The state
