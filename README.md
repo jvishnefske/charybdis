@@ -43,6 +43,13 @@ Real projects, unmodified upstream sources (`cargo test --test projects`):
 exit code over eight scenarios each (compression levels, round trip,
 truncated and foreign input, zlib's own API self-test).
 
+Function by function, each with everything it calls (`charybdis report`):
+
+| Project | Functions | In the subset as written | After rewriting | Blocked | Scylla accepts and rustc builds |
+|---|---|---|---|---|---|
+| bzip2 1.0.8 | 108 | 14 | +1 | 93 | 14 of the 15 |
+| zlib 1.3.2 | 159 | 9 | +3 | 147 | 10 of the 12 |
+
 | Piece | State |
 |---|---|
 | Front end: clang JSON AST, `compile_commands.json` or `make -n`, cross-unit linking | works on the corpora and the two projects above |
@@ -52,9 +59,11 @@ truncated and foreign input, zlib's own API self-test).
 
 ## Limits
 
-- **No real project reaches Rust.** bzip2 and zlib survive linking and
-  rewriting unchanged in behaviour, but about 1,900 findings each remain,
-  and roughly half are things Scylla cannot express at all. Lua 5.4.7 does
+- **No real project reaches Rust as a whole, and little of one does in
+  parts.** bzip2 and zlib survive linking and rewriting unchanged in
+  behaviour, but about 1,900 findings each remain, roughly half of them
+  things Scylla cannot express at all; 27 of their 267 functions can be
+  translated on their own, none with more than one callee. Lua 5.4.7 does
   not get through the front end yet (computed `goto`, `offsetof`, `va_arg`,
   statement expressions). See [docs/product.md](docs/product.md).
 - **Scylla's language is small.** No null pointers, strings, `goto`,
@@ -103,6 +112,14 @@ charybdis check-regular .
 
 When one build makes several programs, each with its own `main`, leave the
 others out: `charybdis check-regular . --exclude luac.c`.
+
+On a real project ask what can be translated, then take it function by
+function:
+
+```sh
+charybdis report .                            # per function: in the subset, after rewriting, or blocked by which rules
+charybdis regularize . --entry mainSimpleSort -o out   # that function and all it calls, as a library crate
+```
 
 To go on to Rust and to run the end-to-end checks, use the shell that has
 Scylla:

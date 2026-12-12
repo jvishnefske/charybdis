@@ -2,6 +2,7 @@
 
 pub mod ledger;
 pub mod out;
+pub mod report;
 
 use charybdis_frontend::project;
 use charybdis_ir::{print, Diagnostic, Program};
@@ -15,10 +16,13 @@ Usage: charybdis <command> [options] <project> [-- <compiler flags>]
 
 <project> is a compile_commands.json, a directory (with or without one) or
 a single .c file. `--exclude <file>` leaves a translation unit out (repeat
-it; needed when one build makes several programs).
+it; needed when one build makes several programs). `--entry <function>`
+keeps only that function and what it calls and names.
 
 Commands:
   check-regular <project>   report every construct outside the Scylla subset
+  report <project>          per function: in the subset, after rewriting, or
+                            blocked and by which rules
   emit <project>            print the linked whole program as one C file
   regularize <project> -o <dir> [--partial]
                             rewrite into the subset and write the output
@@ -38,7 +42,7 @@ struct Args {
 }
 
 /// Options that take a value.
-const VALUED: &[&str] = &["-o", "--ledger", "--exclude"];
+const VALUED: &[&str] = &["-o", "--ledger", "--exclude", "--entry"];
 
 fn parse(args: &[String]) -> Args {
     let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
@@ -78,7 +82,8 @@ impl Args {
 }
 
 /// Loads and links the project named on the command line, without the
-/// units whose path ends in one of `exclude`.
+/// units whose path ends in one of `--exclude`, cut down to the slice of
+/// `--entry` when that is given.
 fn load(a: &Args, path: &str) -> Result<(Program, Vec<Diagnostic>), String> {
     let mut proj = project::open(&PathBuf::from(path), &a.flags)?;
     if a.opts.iter().any(|(n, v)| n == "--exclude" && v.is_none()) {
@@ -99,6 +104,18 @@ fn load(a: &Args, path: &str) -> Result<(Program, Vec<Diagnostic>), String> {
             );
         }
     }
+    let program = match a.opt("--entry") {
+        Some(entry) => {
+            let mut slice = charybdis_passes::slice::slice(&program, entry).ok_or(format!(
+                "--entry {entry}: the project does not define that function"
+            ))?;
+            // A slice is written out under the name of its function.
+            slice.name = entry.to_string();
+            slice
+        }
+        None if a.has("--entry") => return Err("--entry needs a function".into()),
+        None => program,
+    };
     Ok((program, diags))
 }
 
@@ -130,6 +147,16 @@ fn command(a: &Args, out: &mut String) -> Result<u8, String> {
                 writeln!(out, "not regular: {} finding(s)", diags.len()).unwrap();
                 Ok(1)
             }
+        }
+        (Some("report"), Some(path)) => {
+            let (program, diags) = load(a, path)?;
+            if !diags.is_empty() {
+                let mut e = String::new();
+                report(&diags, &mut e);
+                return Err(e);
+            }
+            out.push_str(&report::render(&program.name, &report::analyse(&program)));
+            Ok(0)
         }
         (Some("emit"), Some(path)) => {
             let (program, diags) = load(a, path)?;
