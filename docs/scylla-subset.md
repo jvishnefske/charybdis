@@ -11,10 +11,10 @@ against the real tool.
 - The checker is `crates/charybdis-passes/src/check.rs`.
 - Samples: `corpus/subset/samples.txt`, one or more per rule.
   `scripts/validate-subset.sh` runs Scylla and rustc on each and records the
-  result in `corpus/subset/scylla-outcomes.txt`. Last run: all 22 accept
-  samples (13 hand-written, 9 of Scylla's own unit tests) translate to Rust
-  that returns 0; of the 50 reject samples Scylla refuses 35, rustc refuses
-  the Rust of 10, and 5 are translated to Rust that behaves differently from
+  result in `corpus/subset/scylla-outcomes.txt`. Last run: all 24 accept
+  samples (15 hand-written, 9 of Scylla's own unit tests) translate to Rust
+  that returns 0; of the 56 reject samples Scylla refuses 40, rustc refuses
+  the Rust of 10, and 6 are translated to Rust that behaves differently from
   the C.
 
 ## How Scylla is invoked
@@ -88,7 +88,10 @@ these are Scylla defects that charybdis must regularize around or refuse.
 | R-COMPOUND-LIT | No array compound literals. | C2A:985-987 | reject |
 | R-FNPTR | A function name is a callee or the initializer of a function pointer, nothing else. | C2A:1609-1615 | reject |
 | R-FNPTR-CALL | No calls through function pointers (Scylla's own `function_pointers` unit test is listed as broken). | `Makefile` `BROKEN_UNIT_TESTS` | reject |
-| R-EXTERN-FN | Every called function is defined in the project, declared in `charybdis_rt.h`, or one of `memcpy`, `memset`, `malloc`, `calloc`, `free`, `exit`, which Scylla translates itself. | C2A:526-548, C2A:1160-1232, `lib/Driver.ml:107-118` | reject (no Rust counterpart) |
+| R-EXTERN-FN | Every called function is defined in the project, declared in `charybdis_rt.h`, or one of `malloc`, `calloc`, `free`, `memcpy`, `memset`, which Scylla translates itself in the shapes of the next three rules. charybdis declares those five by their own prototypes: Scylla reads every declaration of an included header and stops at `<stdlib.h>` ("unsupported elaborated type"; measured). `exit` is not allowed: Scylla turns it into a panic (C2A:1226-1232) and refuses it when it is declared by prototype (sample `exit_call`). | C2A:526-548, C2A:1160-1232, `lib/Driver.ml:107-118` | reject (no Rust counterpart) |
+| R-ALLOC | `malloc` and `calloc` only initialize a pointer declaration, as `T *x = malloc(sizeof(T))`, `T *x = malloc(n * sizeof(T))` (either order) or `T *x = calloc(n, sizeof(T))`, optionally cast to `T *`, for an integer type `T` (Scylla needs a default element). Assigned later, sized in bytes, or of structs, Scylla refuses it. | C2A:1592-1607 (`calloc`), C2A:1685-1757 `translate_vardecl_malloc`; samples `heap_allocation`, `malloc_assigned`, `malloc_in_bytes`, `malloc_of_structs` | reject |
+| R-MEMFN | `memcpy(d, s, n * sizeof(T))` and `memset(d, v, n * sizeof(T))` with `T` the element type of the buffers, which must be the same for `d` and `s`. The conversion of the buffers to `void *` is part of the call; `free(p)` takes any buffer. | C2A:1160-1219; samples `heap_copy_and_clear`, `memcpy_in_bytes` | reject |
+| R-MEMSET | `memset` on elements wider than a byte only with the value 0. Scylla sets each *element* to the value where C sets each *byte*: `memset(a, 1, 3 * sizeof(uint32_t))` leaves 1 in each element, C leaves 16843009. | C2A:1196-1219 (`EBufFill`); sample `memset_nonzero` | **soundness** |
 | R-EXTERN-GLOBAL | Every global is defined in the project. | C2A:2314-2330 | reject |
 | R-UNSUPPORTED | Anything else: statement expressions, `_Generic`, `offsetof`, `va_arg`, wide strings, ... | C2A:1397-1399 | reject |
 
@@ -159,4 +162,5 @@ Each is reproduced by a reject sample whose recorded Scylla outcome is
 | `continue_skips_increment` | R-FOR-CONTINUE | `wrong:hang`: `continue` in a `for` loop skips the increment |
 | `field_array_local`, `field_array_pointer` | R-ASSIGN-LVALUE | `rustc-reject`: the struct is not made mutable for `x.f[i] = v` |
 | `call_in_arithmetic` | R-CALL-OPERAND | `rustc-reject`: `f(p) + 1` passes `p` as `&` where `f` takes `&mut` |
+| `memset_nonzero` | R-MEMSET | `wrong:1`: `memset` with a non-zero value on `uint32_t` elements sets elements, not bytes |
 | `main_without_return` | R-MAIN-RETURN | `rustc-reject` here (the sample needs a second `main`); alone, Scylla aborts with "input Ast is ill-typed" (c-testsuite 00206) |

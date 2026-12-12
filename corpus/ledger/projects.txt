@@ -1,4 +1,4 @@
 # charybdis project ledger (crates/charybdis/tests/projects.rs)
 # name units merged-c rewritten-c findings-before findings-after functions regular-as-written regular-after-rewriting
-bzip2 8 equiv equiv 2092 1856 108 14 1
-zlib 15 equiv equiv 2593 1925 159 9 3
+bzip2 8 equiv equiv 2103 1867 108 13 1
+zlib 15 equiv equiv 2546 1878 159 9 2

@@ -15,13 +15,13 @@ commit that last changed this file, with Scylla `416af8c` and rustc 1.96.1.
 - **Real projects survive the front end and every rewrite, and still end
   far outside the subset.** Unmodified bzip2 and zlib are linked, rewritten
   and written back as C that behaves exactly like the original build; CI
-  checks it. But 1,856 findings remain on bzip2 and 1,925 on zlib, and the
+  checks it. But 1,867 findings remain on bzip2 and 1,878 on zlib, and the
   largest groups (null pointers, pointer casts, pointer comparisons, libc
   calls, unions) are things Scylla's memory model cannot express, not
   shapes a rewrite can fix. Lua does not get through the front end yet.
 - **On real code the rewriting has added almost nothing so far.** Counted
-  per function with everything it calls, 27 of the 267 functions of bzip2
-  and zlib can be translated today and 23 of those need no rewriting. The
+  per function with everything it calls, 25 of the 267 functions of bzip2
+  and zlib can be translated today and 22 of those need no rewriting. The
   blockers are few and repeated, though, and two specific rewrites decide
   whether bzip2's compression code is reachable (roadmap 4).
 - **Scylla is a narrow niche and an unmaintained research artifact.** Its
@@ -72,7 +72,7 @@ callbacks is outside what Scylla can express (see "Scylla's limits").
    output.
 3. **Know Scylla's real input language, defects included.** The checker is
    an executable definition of the subset, validated against the real tool.
-   It found ten Scylla defects; five of the samples behind them produce
+   It found eleven Scylla defects; six of the samples behind them produce
    Rust that runs and gives a different answer (`docs/scylla-subset.md`).
 4. **Say exactly what stops the rest**, per construct, with a location.
 
@@ -96,17 +96,17 @@ flake inputs and `cargo test --test projects` repeats the measurement):
 
 | Project | Units | Findings before | After rewriting | Merged C behaves like the original | Rewritten C behaves like the original |
 |---|---|---|---|---|---|
-| bzip2 1.0.8 | 8 | 2,092 | 1,856 | yes, 8 scenarios | yes |
-| zlib 1.3.2 | 15 | 2,593 | 1,925 | yes, 8 scenarios | yes |
+| bzip2 1.0.8 | 8 | 2,103 | 1,867 | yes, 8 scenarios | yes |
+| zlib 1.3.2 | 15 | 2,546 | 1,878 | yes, 8 scenarios | yes |
 | Lua 5.4.7 (`--exclude luac.c`) | 33 | 8,183 | 5,371 | does not compile | does not compile |
 
 Reading and checking takes 2 s for bzip2 and 3 s for zlib and Lua.
 
-What is left on bzip2 after rewriting, by rule: R-PTRCAST 238,
+What is left on bzip2 after rewriting, by rule: R-PTRCAST 232,
 R-ASSIGN-LVALUE 228, R-GLOBAL-MUT 187, R-STRING 186, R-NULL 186,
-R-EXTERN-FN 168, R-PTR-CMP 150, R-GOTO 130, R-EXTERN-GLOBAL 125,
-R-VARIADIC 106, and 152 in smaller groups. On zlib: R-UNION 640,
-R-PTRCAST 272, R-NULL 252, R-PTR-CMP 157, R-ASSIGN-LVALUE 146, and 458 in
+R-EXTERN-FN 179, R-PTR-CMP 150, R-GOTO 130, R-EXTERN-GLOBAL 125,
+R-VARIADIC 106, and 158 in smaller groups. On zlib: R-UNION 640,
+R-NULL 252, R-PTRCAST 171, R-PTR-CMP 157, R-ASSIGN-LVALUE 146, and 512 in
 smaller groups. Roughly half (casts, null, pointer comparison, libc
 functions and globals, function pointers, unions) are limits of the target,
 not of the rewriting.
@@ -161,24 +161,25 @@ calls (`charybdis report`, recorded in `corpus/ledger/projects.txt` and
 
 | Project | Functions | In the subset as written | Added by rewriting | Blocked | Of the translatable, Scylla accepts and rustc builds |
 |---|---|---|---|---|---|
-| bzip2 1.0.8 | 108 | 14 | 1 | 93 | 14 of 15 |
-| zlib 1.3.2 | 159 | 9 | 3 | 147 | 10 of 12 |
+| bzip2 1.0.8 | 108 | 13 | 1 | 94 | 14 of 14 |
+| zlib 1.3.2 | 159 | 9 | 2 | 148 | 11 of 11 |
 | Lua 5.4.7 (`--exclude luac.c`) | 1,087 | 10 | 16 | 1,061 | not run |
 
-The band is 4 functions of 267 on the two projects under test, and 16 of
+The band is 3 functions of 267 on the two projects under test, and 16 of
 1,087 on Lua (measured once by hand, 13 s). Everything translatable is a
-leaf or a pair of functions, and the three that Scylla refuses are one
-defect (see roadmap 3). The assumption does not hold on these projects as
-the passes stand.
+leaf or a pair of functions. Every function the report lists is accepted
+by Scylla and built by rustc; when this was first measured three were
+not, which is how the defects of roadmap 3 were found. The assumption does
+not hold on these projects as the passes stand.
 
 It is not the end of the argument, because the blockers are few and
 repeated. The slices of bzip2's compression entry points have, after
-rewriting: `BZ2_hbMakeCodeLengths` 7 findings, all from one
-`fprintf(stderr, ...)`; `BZ2_blockSort` 41, of which 37 are such
-diagnostics; `BZ2_compressBlock` 146, of which 70 are diagnostics and 70
-are assignments of the form `s->field[i] = v` (R-ASSIGN-LVALUE). Two
-rewrites, diagnostics to the runtime and that assignment shape, decide
-whether the benchmark below is reachable.
+rewriting: `BZ2_hbMakeCodeLengths` 8 findings, all from one
+`fprintf(stderr, ...)` and the `exit` after it; `BZ2_blockSort` 42, of
+which 38 are such diagnostics; `BZ2_compressBlock` 147, of which 71 are
+diagnostics and 70 are assignments of the form `s->field[i] = v`
+(R-ASSIGN-LVALUE). Two rewrites, diagnostics and `exit` to the runtime and
+that assignment shape, decide whether the benchmark below is reachable.
 
 ### If Scylla is the wrong target
 
@@ -230,7 +231,7 @@ What is wrong with it:
 - **The last step is the user's.** "Passes the same tests" is checked by
   the ledger for corpus programs, not for the user's project; there is no
   `charybdis verify` that builds both and compares.
-- **`check-regular` on a real project is a wall**: 2,092 lines for bzip2.
+- **`check-regular` on a real project is a wall**: 2,103 lines for bzip2.
   `charybdis report` is the summary: per function, in the subset, in it
   after rewriting, or blocked and by which rules, and the list of what
   can be translated today.
@@ -248,7 +249,7 @@ Measured on this machine (20 threads):
 
 | Step | Time |
 |---|---|
-| Clean build and all 103 tests (`cargo test --workspace`) | 47 s |
+| Clean build and all 104 tests (`cargo test --workspace`) | 47 s |
 | Coverage gate (`./scripts/coverage.sh`) | 33 s |
 | `nix flake check` | 88 s |
 | CI, five jobs, wall clock | under 2 min |
@@ -347,26 +348,26 @@ records.
    the tests record both for bzip2 and zlib, with what real Scylla and
    rustc make of each translatable function. This is the partitioner in
    its first form: reachability over the call graph, no solver.
-3. **The functions Scylla translates itself** (`malloc`, `calloc`, `free`,
-   `memcpy`, `memset`, `exit`). Found by validating the slices: the three
-   that Scylla refuses all call `malloc` or `free`. The checker accepts
-   the calls, but no output with them can work today. Scylla stops at
-   `<stdlib.h>` itself, so the functions must be declared by their own
-   prototypes instead; the conversions to and from `void *` that these
-   calls imply are reported as R-PTRCAST although Scylla matches exactly
-   those shapes (`T *x = malloc(n * sizeof(T))`, `memcpy(d, s, n *
-   sizeof(T))`); and two of them are unsound in Scylla and must be
-   refused or rewritten: `memset` fills elements where C fills bytes, and
-   `exit(n)` becomes a panic. Read from Scylla's source
-   (`lib/ClangToAst.ml:1160-1232, 1592-1607, 1685-1757`); the header
-   failure is measured, the two unsound cases are not yet.
+3. **The functions Scylla translates itself.** Done. Found by validating
+   the slices: three that the report listed were refused by Scylla, and
+   all three called `malloc` or `free`. No output that called them could
+   work: Scylla stops at `<stdlib.h>` itself, so the functions are now
+   declared by their own prototypes; the conversions to and from `void *`
+   that the calls imply were reported as pointer casts although Scylla
+   matches exactly those shapes, which are now rules of their own (R-ALLOC,
+   R-MEMFN); `memset` with a value other than 0 on elements wider than a
+   byte is a Scylla miscompile (it sets elements, C sets bytes; R-MEMSET);
+   and `exit` is refused (Scylla refuses it when it is declared by
+   prototype, and its source turns it into a panic). Each shape has a
+   sample run through real Scylla, and `corpus/programs/heap.c`, which uses
+   all five functions, reaches equivalent Rust.
 4. **The benchmark: bzip2's compression side from unmodified 1.0.8.**
    Scylla's authors got those five files through by hand-editing a fork.
    Target: `BZ2_hbMakeCodeLengths`, `BZ2_blockSort` and
    `BZ2_compressBlock` in `corpus/ledger/slices.txt` with `ok`, no edits.
    What stands in the way is measured (see "Riskiest assumption"): a pass
-   that lowers `fprintf(stderr, ...)` to the runtime as `printf` already
-   is, and one for `s->field[i] = v`. If those two do not move the three
+   that lowers `fprintf(stderr, ...)` and `exit` to the runtime as `printf`
+   already is, and one for `s->field[i] = v`. If those two do not move the three
    functions, stop and record why; that is the time box.
 5. **The other half of a slice.** The rest of the program has to call the
    Rust. Needs a design decision on which side calls which, and on who
