@@ -115,6 +115,9 @@ fn recorded_scylla_outcomes_match_the_samples() {
         "bitnot_narrow",
         "continue_skips_increment",
         "memset_nonzero",
+        "fortified_memcpy",
+        "memset_float_count",
+        "memset_after_declaration",
     ] {
         let row = rows.iter().find(|r| r[2] == wrong).unwrap();
         assert!(

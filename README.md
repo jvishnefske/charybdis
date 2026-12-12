@@ -37,7 +37,7 @@ Real projects, unmodified upstream sources (`cargo test --test projects`):
 | Project | Units | Linked and written back as one C file | After every rewrite pass | Findings left before the subset |
 |---|---|---|---|---|
 | bzip2 1.0.8 | 8 | behaves like the original | behaves like the original | 1,867 of 2,103 |
-| zlib 1.3.2 | 15 | behaves like the original | behaves like the original | 1,878 of 2,546 |
+| zlib 1.3.2 | 15 | behaves like the original | behaves like the original | 1,897 of 2,565 |
 
 "Behaves like the original": built with clang and compared on stdout and
 exit code over eight scenarios each (compression levels, round trip,
@@ -53,10 +53,10 @@ Function by function, each with everything it calls (`charybdis report`):
 | Piece | State |
 |---|---|
 | Front end: clang JSON AST, `compile_commands.json` or `make -n`, cross-unit linking | works on the corpora and the two projects above |
-| `check-regular`: Scylla's input language as a checker, 50 rules, each tied to Scylla's source | validated against real Scylla on 24 accepted and 56 rejected samples |
+| `check-regular`: Scylla's input language as a checker, 50 rules, each tied to Scylla's source | validated against real Scylla on 24 accepted and 64 rejected samples |
 | Ten rewrite passes (switch shapes, side effects, mutable globals, `printf`, initializers, promotions, `for`/`continue`) | each proved by the ledger |
 | Heap code: `malloc`, `calloc`, `free`, `memcpy`, `memset` in the shapes Scylla matches | a corpus program using all five reaches equivalent Rust |
-| Workarounds for eleven Scylla defects, six of which produce wrong Rust | each has a sample that still reproduces it |
+| Workarounds for fourteen Scylla defects, nine of which produce wrong Rust | each has a sample that still reproduces it |
 
 ## Limits
 
