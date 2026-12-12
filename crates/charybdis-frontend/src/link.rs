@@ -57,7 +57,6 @@ pub fn link(name: &str, mut tus: Vec<Tu>) -> (Program, Vec<Diagnostic>) {
     let mut diags = Vec::new();
     let mut p = Program {
         name: name.to_string(),
-        tus: tus.iter().map(|t| t.path.clone()).collect(),
         ..Program::default()
     };
 
@@ -317,7 +316,7 @@ mod tests {
         )
     }
 
-    fn func(name: &str, storage: Storage, loc: Loc, tu: usize, body: Option<Stmt>) -> Function {
+    fn func(name: &str, storage: Storage, loc: Loc, body: Option<Stmt>) -> Function {
         Function {
             name: name.into(),
             ret: QType::int(),
@@ -327,7 +326,6 @@ mod tests {
             storage,
             inline: false,
             loc,
-            tu,
             system: false,
         }
     }
@@ -349,10 +347,9 @@ mod tests {
                     "helper",
                     Storage::Static,
                     l("/p/a.c", 1),
-                    0,
                     Some(call("puts")),
                 ),
-                func("fa", Storage::None, l("/p/a.c", 2), 0, Some(call("helper"))),
+                func("fa", Storage::None, l("/p/a.c", 2), Some(call("helper"))),
             ],
         );
         let b = tu(
@@ -362,10 +359,9 @@ mod tests {
                     "helper",
                     Storage::Static,
                     l("/p/b.c", 1),
-                    1,
                     Some(call("puts")),
                 ),
-                func("fb", Storage::None, l("/p/b.c", 2), 1, Some(call("helper"))),
+                func("fb", Storage::None, l("/p/b.c", 2), Some(call("helper"))),
             ],
         );
         let (p, d) = link("p", vec![a, b]);
@@ -378,18 +374,10 @@ mod tests {
 
     #[test]
     fn header_definitions_seen_by_two_units_are_one_entity() {
-        let mk = |t| {
-            func(
-                "inl",
-                Storage::Static,
-                l("/p/h.h", 3),
-                t,
-                Some(call("puts")),
-            )
-        };
+        let mk = || func("inl", Storage::Static, l("/p/h.h", 3), Some(call("puts")));
         let (p, d) = link(
             "p",
-            vec![tu("/p/a.c", vec![mk(0)]), tu("/p/b.c", vec![mk(1)])],
+            vec![tu("/p/a.c", vec![mk()]), tu("/p/b.c", vec![mk()])],
         );
         assert!(d.is_empty());
         assert_eq!(p.functions.len(), 1);
@@ -400,11 +388,11 @@ mod tests {
     fn duplicate_external_definitions_are_reported() {
         let a = tu(
             "/p/a.c",
-            vec![func("f", Storage::None, l("/p/a.c", 1), 0, Some(call("g")))],
+            vec![func("f", Storage::None, l("/p/a.c", 1), Some(call("g")))],
         );
         let b = tu(
             "/p/b.c",
-            vec![func("f", Storage::None, l("/p/b.c", 1), 1, Some(call("g")))],
+            vec![func("f", Storage::None, l("/p/b.c", 1), Some(call("g")))],
         );
         let (_, d) = link("p", vec![a, b]);
         assert_eq!(d.len(), 1);
@@ -413,15 +401,15 @@ mod tests {
 
     #[test]
     fn referenced_declarations_are_kept_and_unreferenced_dropped() {
-        let mut ext = func("puts", Storage::None, l("/usr/stdio.h", 1), 0, None);
+        let mut ext = func("puts", Storage::None, l("/usr/stdio.h", 1), None);
         ext.system = true;
-        let unused = func("unused", Storage::None, l("/usr/stdio.h", 2), 0, None);
+        let unused = func("unused", Storage::None, l("/usr/stdio.h", 2), None);
         let a = tu(
             "/p/a.c",
             vec![
                 ext,
                 unused,
-                func("main", Storage::None, l("/p/a.c", 1), 0, Some(call("puts"))),
+                func("main", Storage::None, l("/p/a.c", 1), Some(call("puts"))),
             ],
         );
         let (p, _) = link("p", vec![a]);
@@ -458,7 +446,7 @@ mod tests {
 
     #[test]
     fn tentative_and_extern_globals_merge_into_the_definition() {
-        let g = |init: Option<u128>, storage, defined, tu| Global {
+        let g = |init: Option<u128>, storage, defined| Global {
             var: VarDecl {
                 name: "x".into(),
                 ty: QType::int(),
@@ -467,13 +455,12 @@ mod tests {
                 loc: l("/p/h.h", 1),
             },
             defined,
-            tu,
             system: false,
         };
         let mut a = tu("/p/a.c", vec![]);
-        a.globals = vec![g(None, Storage::Extern, false, 0)];
+        a.globals = vec![g(None, Storage::Extern, false)];
         let mut b = tu("/p/b.c", vec![]);
-        b.globals = vec![g(Some(3), Storage::None, true, 1)];
+        b.globals = vec![g(Some(3), Storage::None, true)];
         let (p, d) = link("p", vec![a, b]);
         assert!(d.is_empty());
         assert_eq!(p.globals.len(), 1);

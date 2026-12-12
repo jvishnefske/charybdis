@@ -5,7 +5,7 @@
 //! output containing them can never compile silently.
 
 use crate::ast::*;
-use crate::types::{IntRank, QType, Type};
+use crate::types::{IntRank, Type};
 use std::fmt::Write;
 
 fn prec(e: &Expr) -> u8 {
@@ -331,8 +331,6 @@ impl Printer {
                 ),
             ),
         }
-        // Statements after a case label sit one level deeper than the label.
-        let _ = in_switch;
     }
 
     fn case_body(&mut self, ind: usize, body: &Stmt) {
@@ -429,16 +427,6 @@ pub fn program(p: &Program) -> String {
     for i in &p.local_includes {
         writeln!(out, "#include \"{i}\"").unwrap();
     }
-    if !p.defines.is_empty() {
-        out.push('\n');
-    }
-    for (n, v) in &p.defines {
-        if *v < 0 {
-            writeln!(out, "#define {n} ({v})").unwrap();
-        } else {
-            writeln!(out, "#define {n} {v}").unwrap();
-        }
-    }
     if !p.types.is_empty() {
         out.push('\n');
     }
@@ -468,24 +456,10 @@ pub fn program(p: &Program) -> String {
     out
 }
 
-/// True when `t` is syntactically a scalar the printer zero-initializes
-/// with a bare `0`.
-pub fn is_plain_scalar(t: &QType) -> bool {
-    matches!(
-        t.ty,
-        Type::Int { .. }
-            | Type::Char
-            | Type::Bool
-            | Type::Float
-            | Type::Double
-            | Type::LongDouble
-            | Type::Pointer(_)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::QType;
 
     fn l() -> Loc {
         Loc::default()
@@ -594,13 +568,12 @@ mod tests {
     }
 
     #[test]
-    fn program_prints_defines_types_prototypes_and_bodies() {
+    fn program_prints_types_prototypes_and_bodies() {
         let mut p = Program {
             name: "demo".into(),
             ..Program::default()
         };
         p.includes.push("stdint.h".into());
-        p.defines.push(("RED".into(), -1));
         p.types.push(TypeDecl::Typedef(Typedef {
             name: "pt".into(),
             ty: QType::new(Type::Record {
@@ -632,12 +605,10 @@ mod tests {
             storage: Storage::Static,
             inline: false,
             loc: l(),
-            tu: 0,
             system: false,
         });
         let c = program(&p);
         assert!(c.contains("#include <stdint.h>\n"));
-        assert!(c.contains("#define RED (-1)\n"));
         assert!(c.contains("typedef struct pt pt;\nstruct pt {\n  int x;\n};\n"));
         assert!(c.contains("static int f(void);\n"));
         assert!(c.contains("static int f(void)\n{\n  return RED;\n}\n"));

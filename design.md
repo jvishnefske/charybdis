@@ -7,7 +7,7 @@ is unchanged at every stage.
 
 ```
 C project ──clang JSON AST──▶ per-TU IR ──link──▶ whole-program IR
-   ──rewrite passes (+ whole-program facts, solver-backed)──▶ regular C
+   ──rewrite passes (+ whole-program facts)──▶ regular C
    ──Scylla + KaRaMeL──▶ Rust crate
 ```
 
@@ -18,8 +18,7 @@ Two rules hold everywhere:
    IR does not model print as a call to an undeclared function, so an output
    that still contains one cannot compile.
 2. **A claim is a test.** Every requirement below names the test that
-   checks it. Requirements without a passing test are listed under "Not yet
-   built" and are not claimed anywhere.
+   checks it. What has no passing test is not in this file.
 
 ## Crates
 
@@ -28,7 +27,6 @@ Two rules hold everywhere:
 | `charybdis-ir` | Type model, syntax tree, C printer, diagnostics |
 | `charybdis-frontend` | clang invocation, JSON AST import, project discovery, linker |
 | `charybdis-passes` | Subset checker, rewrite passes, whole-program analyses |
-| `charybdis-solve` | SMT and optimization backends, program-graph partitioner |
 | `charybdis` | Command line and the differential ledger harness |
 
 ## Decisions
@@ -94,7 +92,7 @@ licence.
 
 | Id | Requirement | Test |
 |---|---|---|
-| FE-1 | A project is a `compile_commands.json`, a directory, a file list, or the output of `make -n`; only flags that affect parsing are kept. | `project::tests::*` |
+| FE-1 | A project is a `compile_commands.json`, a directory or a single C file; `compdb` turns the output of `make -n` into a `compile_commands.json`; only flags that affect parsing are kept. | `project::tests::*` |
 | FE-2 | Source positions survive clang's delta encoding. | `import::tests::locations_carry_over_omitted_file_and_line` |
 | FE-3 | `static` functions and globals that clash across units are renamed together with their references. | `link::tests::clashing_statics_are_renamed_with_their_references` |
 | FE-4 | A definition several units see at one header position is one entity; two different external definitions are reported (R-DUPDEF). | `link::tests::header_definitions_seen_by_two_units_are_one_entity`, `duplicate_external_definitions_are_reported` |
@@ -106,7 +104,7 @@ licence.
 | Id | Requirement | Test |
 |---|---|---|
 | CHK-1 | Every accept sample and each of Scylla's own unit tests is regular. | `tests/subset.rs::accept_samples_are_regular`, `scylla_unit_tests_pass_through_the_checker` |
-| CHK-2 | Every rule of docs/scylla-subset.md has a reject sample that reports that rule at a location in the sample. | `tests/subset.rs::reject_samples_report_their_rule_with_a_location` |
+| CHK-2 | Every reject sample reports its rule at a location in the sample. Five checker rules have no sample yet: R-ARRAY-UNSIZED, R-CAST, R-COMPOUND-LIT, R-EXTERN-GLOBAL, R-FNPTR. | `tests/subset.rs::reject_samples_report_their_rule_with_a_location` |
 | CHK-3 | The checker agrees with real Scylla: every accept sample is translated to Rust that returns 0, and the samples behind the soundness rules are still miscompiled by the pinned Scylla. | `scripts/validate-subset.sh` (needs Scylla), recorded in `corpus/subset/scylla-outcomes.txt` and enforced by `tests/subset.rs::recorded_scylla_outcomes_match_the_samples` |
 
 ### Rewrite passes (`charybdis-passes`)
@@ -150,6 +148,3 @@ The Rust stage runs locally in the e2e shell, not in CI: the Scylla closure
 (OCaml 5.0, clangml, LLVM 15, KaRaMeL) is built from source by Scylla's own
 flake and is not in a binary cache. CI runs LED-1, LED-2 and LED-4 and
 checks the recorded Rust column for consistency.
-
-Later sections of this file are added by the pull requests that build them:
-solver backends (SOL), partitioner (PART), C++ subset (CXX).

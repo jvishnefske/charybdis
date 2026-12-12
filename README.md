@@ -47,7 +47,7 @@ The design and its requirement-to-test table are in [design.md](design.md).
 Everything comes from the flake; nothing else needs installing.
 
 ```sh
-nix develop                              # rustc, clang, z3
+nix develop                              # rustc, clang
 cargo run -- check-regular path/to/project
 cargo run -- emit path/to/file.c         # the linked program as one C file
 cargo run -- regularize path/to/project -o out

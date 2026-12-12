@@ -267,7 +267,6 @@ mod tests {
                 loc: Loc::default(),
             },
             defined: true,
-            tu: 0,
             system: false,
         });
         run(&mut p);
@@ -303,7 +302,6 @@ mod tests {
                 loc: Loc::default(),
             },
             defined: true,
-            tu: 0,
             system: false,
         });
         run(&mut p);

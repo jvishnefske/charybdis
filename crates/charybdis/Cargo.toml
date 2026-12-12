@@ -1,6 +1,6 @@
 [package]
 name = "charybdis"
-description = "Whole-project C/C++ front end that emits the regular C subset Scylla translates to safe Rust"
+description = "Whole-project C front end that emits the regular C subset Scylla translates to safe Rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

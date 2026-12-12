@@ -354,7 +354,6 @@ pub fn run(p: &mut Program) -> bool {
                 loc: Loc::default(),
             },
             defined: true,
-            tu: 0,
             system: false,
         });
     }
@@ -386,7 +385,6 @@ pub fn run(p: &mut Program) -> bool {
                 storage: Storage::None,
                 inline: false,
                 loc: loc.clone(),
-                tu: 0,
                 // Declared by the header, not printed in the output file.
                 system: true,
             });
@@ -464,7 +462,6 @@ mod tests {
             storage: Storage::None,
             inline: false,
             loc: l,
-            tu: 0,
             system: false,
         });
         p

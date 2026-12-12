@@ -208,7 +208,6 @@ mod tests {
             storage: Storage::None,
             inline: false,
             loc: Loc::default(),
-            tu: 0,
             system: false,
         };
         let mut fr = Fresh::new(&f);

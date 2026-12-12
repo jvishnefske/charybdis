@@ -199,7 +199,6 @@ mod tests {
             storage: Storage::None,
             inline: false,
             loc: l(),
-            tu: 0,
             system: false,
         }
     }

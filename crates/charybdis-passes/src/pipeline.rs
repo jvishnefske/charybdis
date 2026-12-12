@@ -173,7 +173,6 @@ mod tests {
             storage,
             inline: false,
             loc: l(),
-            tu: 0,
             system: false,
         }
     }

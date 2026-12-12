@@ -2,8 +2,10 @@
 //!
 //! The tree mirrors clang's semantic AST after preprocessing: macros are
 //! expanded, initializer lists are in semantic (fully elaborated) form and
-//! every implicit conversion is an explicit [`ExprKind::Cast`] node flagged
-//! `implicit`. Each node keeps its source location for diagnostics.
+//! implicit conversions that change a value or a type are explicit
+//! [`ExprKind::Cast`] nodes flagged `implicit` (lvalue-to-rvalue and
+//! function-to-pointer conversions are dropped by the importer). Each node
+//! keeps its source location for diagnostics.
 
 use crate::types::{QType, Type};
 use std::collections::BTreeMap;
@@ -94,7 +96,7 @@ impl UnOp {
 
 /// Binary operators (assignment is a separate node).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[allow(missing_docs)] // The variants are the C operators they are named after.
+// The variants are the C operators they are named after.
 pub enum BinOp {
     Add,
     Sub,
@@ -191,8 +193,6 @@ pub enum CastKind {
     Float,
     /// Array to pointer decay.
     ArrayDecay,
-    /// Function to pointer decay.
-    FuncDecay,
     /// Null pointer constant to pointer.
     NullToPtr,
     /// Pointer to pointer reinterpretation.
@@ -660,8 +660,6 @@ pub struct Function {
     pub inline: bool,
     /// Location of the definition (or first declaration).
     pub loc: Loc,
-    /// Index of the translation unit that defines it.
-    pub tu: usize,
     /// Declared in a header outside the project (libc and friends).
     pub system: bool,
 }
@@ -673,8 +671,6 @@ pub struct Global {
     pub var: VarDecl,
     /// True when some translation unit defines it (not just `extern`).
     pub defined: bool,
-    /// Index of the defining translation unit.
-    pub tu: usize,
     /// Declared in a header outside the project.
     pub system: bool,
 }
@@ -743,7 +739,7 @@ pub enum TypeDecl {
 pub struct Program {
     /// Project name (used for the emitted file stem).
     pub name: String,
-    /// Project type declarations, each once, in dependency order.
+    /// Project type declarations, each once, in first-seen order.
     pub types: Vec<TypeDecl>,
     /// Every typedef visible to the project, system ones included
     /// (needed to resolve names like `uint8_t`).
@@ -754,11 +750,6 @@ pub struct Program {
     pub functions: Vec<Function>,
     /// System headers the project includes directly, e.g. `stdint.h`.
     pub includes: Vec<String>,
-    /// Paths of the translation units, indexed by `tu`.
-    pub tus: Vec<String>,
-    /// Integer constants emitted as `#define NAME (value)`; lowered
-    /// enumeration constants live here.
-    pub defines: Vec<(String, i128)>,
     /// Project-local headers the output includes, e.g. `charybdis_rt.h`.
     pub local_includes: Vec<String>,
 }

@@ -49,7 +49,7 @@ pub fn static_locals(p: &mut Program) {
             }
         });
         let mut renames: BTreeMap<String, String> = BTreeMap::new();
-        let (fname, tu) = (f.name.clone(), f.tu);
+        let fname = f.name.clone();
         rewrite_stmts(body, &mut |s| {
             let Stmt { kind, loc } = s;
             let StmtKind::Decl(ds) = kind else {
@@ -67,7 +67,6 @@ pub fn static_locals(p: &mut Program) {
                     new_globals.push(Global {
                         var: d,
                         defined: true,
-                        tu,
                         system: false,
                     });
                 } else {
@@ -581,7 +580,6 @@ mod tests {
             storage: Storage::None,
             inline: false,
             loc: l(),
-            tu: 0,
             system: false,
         }
     }
@@ -595,7 +593,6 @@ mod tests {
                 loc: l(),
             },
             defined: true,
-            tu: 0,
             system: false,
         }
     }
@@ -675,7 +672,6 @@ mod tests {
                 loc: l(),
             },
             defined: true,
-            tu: 0,
             system: false,
         });
         assert!(thread_state(&mut p).is_empty());

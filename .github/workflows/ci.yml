@@ -9,7 +9,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Every tool (rustc, clippy, rustfmt, cargo-llvm-cov, clang, z3) comes from
+# Every tool (rustc, clippy, rustfmt, cargo-llvm-cov, clang) comes from
 # the flake dev shell, so flake.lock pins all versions. Actions are pinned
 # by commit SHA.
 jobs:

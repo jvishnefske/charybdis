@@ -337,9 +337,7 @@ impl Checker<'_> {
                 self.err("R-PTRCAST", &e.loc, "cast between pointer and integer")
             }
             CastKind::ToVoid => self.err("R-VOID-CAST", &e.loc, "cast to `void`"),
-            CastKind::FuncDecay | CastKind::Other => {
-                self.err("R-CAST", &e.loc, "unsupported conversion")
-            }
+            CastKind::Other => self.err("R-CAST", &e.loc, "unsupported conversion"),
         }
         if !implicit {
             self.ty(&e.ty, &e.loc, true);

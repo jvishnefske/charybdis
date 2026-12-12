@@ -541,7 +541,7 @@ impl Importer<'_> {
         }
     }
 
-    fn function(&mut self, v: &Value, user: bool, tu: usize) -> Function {
+    fn function(&mut self, v: &Value, user: bool) -> Function {
         let fty = ty_of(v);
         let (ret, ptys, variadic) = match fty.ty {
             Type::Func {
@@ -603,7 +603,6 @@ impl Importer<'_> {
             },
             inline: v.get("inline").and_then(Value::as_bool).unwrap_or(false),
             loc: loc(v),
-            tu,
             system: !user,
         }
     }
@@ -627,12 +626,7 @@ fn typedef_target(v: &Value) -> Option<&str> {
 ///
 /// `is_user` decides whether a file belongs to the project; bodies of
 /// functions from other files (libc inline helpers) are not imported.
-pub fn import_tu(
-    json: &str,
-    path: &str,
-    tu: usize,
-    is_user: &dyn Fn(&str) -> bool,
-) -> Result<Tu, String> {
+pub fn import_tu(json: &str, path: &str, is_user: &dyn Fn(&str) -> bool) -> Result<Tu, String> {
     let mut root: Value = serde_json::from_str(json).map_err(|e| format!("{path}: {e}"))?;
     annotate(&mut root, &mut LocState::default());
     let mut imp = Importer {
@@ -778,7 +772,7 @@ pub fn import_tu(
             }
             "FunctionDecl" => {
                 imp.locals.clear();
-                out.functions.push(imp.function(d, user, tu));
+                out.functions.push(imp.function(d, user));
             }
             "VarDecl" => {
                 imp.locals.clear();
@@ -787,7 +781,6 @@ pub fn import_tu(
                 out.globals.push(Global {
                     var,
                     defined,
-                    tu,
                     system: !user,
                 });
             }
@@ -841,7 +834,7 @@ mod tests {
           {"id":"1","kind":"VarDecl","loc":{"file":"/p/a.c","line":3,"col":5},"name":"x","type":{"qualType":"int"}},
           {"id":"2","kind":"VarDecl","loc":{"col":9},"name":"y","type":{"qualType":"int"}},
           {"id":"3","kind":"VarDecl","loc":{"line":7,"col":1},"name":"z","type":{"qualType":"int"},"storageClass":"extern"}]}"#;
-        let tu = import_tu(json, "/p/a.c", 0, &|f| f.starts_with("/p/")).unwrap();
+        let tu = import_tu(json, "/p/a.c", &|f| f.starts_with("/p/")).unwrap();
         let locs: Vec<String> = tu.globals.iter().map(|g| g.var.loc.to_string()).collect();
         assert_eq!(locs, ["/p/a.c:3:5", "/p/a.c:3:9", "/p/a.c:7:1"]);
         assert!(tu.globals[0].defined && !tu.globals[2].defined);
@@ -849,6 +842,6 @@ mod tests {
 
     #[test]
     fn malformed_json_is_an_error() {
-        assert!(import_tu("{", "a.c", 0, &|_| true).is_err());
+        assert!(import_tu("{", "a.c", &|_| true).is_err());
     }
 }

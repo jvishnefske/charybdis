@@ -204,26 +204,21 @@ pub fn from_dir(dir: &Path, flags: &[String]) -> Result<Project, String> {
     Ok(finish(&dir_name(&root), root, units))
 }
 
-/// An explicit list of files with shared flags; the root is the first
-/// file's directory.
-pub fn from_files(files: &[PathBuf], flags: &[String]) -> Result<Project, String> {
+/// A single C file compiled with `flags`; the root is its directory.
+pub fn from_file(file: &Path, flags: &[String]) -> Result<Project, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let first = files.first().ok_or("no input files")?;
-    let first = absolute(&cwd, &first.to_string_lossy());
-    let root = first.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let name = first
+    let file = absolute(&cwd, &file.to_string_lossy());
+    let root = file.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let name = file
         .file_stem()
         .map(|s| dir_name(Path::new(s)))
         .unwrap_or_else(|| "project".into());
-    let units = files
-        .iter()
-        .map(|f| Unit {
-            file: absolute(&cwd, &f.to_string_lossy()),
-            dir: cwd.clone(),
-            flags: flags.to_vec(),
-        })
-        .collect();
-    Ok(finish(&name, root, units))
+    let unit = Unit {
+        file,
+        dir: cwd,
+        flags: flags.to_vec(),
+    };
+    Ok(finish(&name, root, vec![unit]))
 }
 
 /// Opens whatever `path` is: a `compile_commands.json`, a directory that
@@ -241,7 +236,7 @@ pub fn open(path: &Path, flags: &[String]) -> Result<Project, String> {
     } else if path.extension().is_some_and(|e| e == "json") {
         from_compile_commands(path, None)
     } else {
-        from_files(&[path.to_path_buf()], flags)
+        from_file(path, flags)
     }
 }
 
