@@ -128,13 +128,6 @@ impl QType {
     pub fn unqualified(&self) -> Self {
         QType::new(self.ty.clone())
     }
-    /// Pointee type, if this is (syntactically) a pointer.
-    pub fn pointee(&self) -> Option<&QType> {
-        match &self.ty {
-            Type::Pointer(p) => Some(p),
-            _ => None,
-        }
-    }
     /// Declares `name` with this type, e.g. `int (*f)(void)`.
     pub fn declare(&self, name: &str) -> String {
         declarator(self, name.to_string())
@@ -547,12 +540,13 @@ mod tests {
         assert_eq!(parse_type("char").ty, Type::Char);
         assert_eq!(parse_type("long double").ty, Type::LongDouble);
         assert_eq!(parse_type("_Bool").ty, Type::Bool);
+        let pointee_const = |t: &QType| matches!(&t.ty, Type::Pointer(p) if p.konst);
         let t = parse_type("const uint8_t *");
         assert!(!t.konst);
-        assert!(t.pointee().unwrap().konst);
+        assert!(pointee_const(&t));
         let t = parse_type("char *const");
         assert!(t.konst);
-        assert!(!t.pointee().unwrap().konst);
+        assert!(!pointee_const(&t));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! Each translation unit is parsed by clang itself
 //! (`clang -fsyntax-only -Xclang -ast-dump=json`) and the JSON AST is
 //! imported into the charybdis IR; the units are then linked into one
-//! [`Program`]. See design.md (FE-1) for why the JSON AST is used instead
+//! [`Program`]. See design.md (D-1) for why the JSON AST is used instead
 //! of the libclang C API.
 
 pub mod import;
@@ -101,7 +101,7 @@ pub fn load(project: &Project) -> Result<(Program, Vec<Diagnostic>), String> {
     let mut tus = Vec::new();
     let mut user_files: Vec<String> = Vec::new();
     let mut system_headers: Vec<String> = Vec::new();
-    for (i, (u, json)) in project.units.iter().zip(jsons).enumerate() {
+    for (u, json) in project.units.iter().zip(jsons) {
         let dir = u.dir.clone();
         let is_user = |f: &str| {
             let p = std::path::Path::new(f);
@@ -113,7 +113,7 @@ pub fn load(project: &Project) -> Result<(Program, Vec<Diagnostic>), String> {
             let abs = abs.canonicalize().unwrap_or(abs);
             abs.starts_with(&root)
         };
-        let tu = import::import_tu(&json?, &u.file.to_string_lossy(), i, &is_user)?;
+        let tu = import::import_tu(&json?, &u.file.to_string_lossy(), &is_user)?;
         for user in &tu.user_files {
             let p = std::path::Path::new(user);
             let abs = if p.is_absolute() {

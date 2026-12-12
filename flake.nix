@@ -1,5 +1,5 @@
 {
-  description = "charybdis: whole-project C/C++ to regular C for Scylla";
+  description = "charybdis: whole-project C to regular C for Scylla";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
@@ -25,7 +25,7 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       # Every tool version below is pinned by flake.lock: rustc, clippy,
-      # rustfmt, cargo-llvm-cov, clang and z3 all come from one nixpkgs rev.
+      # rustfmt, cargo-llvm-cov and clang all come from one nixpkgs rev.
       llvm = pkgs.rustc.llvmPackages;
       charybdis = pkgs.rustPlatform.buildRustPackage {
         pname = "charybdis";
@@ -34,7 +34,6 @@
         cargoLock.lockFile = ./Cargo.lock;
         nativeCheckInputs = [
           pkgs.clang
-          pkgs.z3
         ];
         env.C_TESTSUITE = "${c-testsuite}/tests/single-exec";
       };
@@ -50,8 +49,6 @@
         pkgs.rustfmt
         pkgs.cargo-llvm-cov
         pkgs.clang
-        pkgs.z3
-        pkgs.jq
       ];
       shellEnv = {
         # cargo-llvm-cov needs the llvm tools that match rustc's LLVM.
@@ -76,7 +73,6 @@
           shellEnv
           // {
             packages = devPackages ++ [ scyllaPkg ];
-            SCYLLA_RS = "${scyllaPkg}/share/scylla/rs";
             # Makes the ledger tests run the Scylla and Rust stages too.
             CHARYBDIS_E2E = "1";
           }

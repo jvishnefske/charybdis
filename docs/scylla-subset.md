@@ -11,10 +11,10 @@ against the real tool.
 - The checker is `crates/charybdis-passes/src/check.rs`.
 - Samples: `corpus/subset/samples.txt`, one or more per rule.
   `scripts/validate-subset.sh` runs Scylla and rustc on each and records the
-  result in `corpus/subset/scylla-outcomes.txt`. Last run: all 19 accept
-  samples (10 hand-written, 9 of Scylla's own unit tests) translate to Rust
-  that returns 0; of the 38 reject samples Scylla refuses 30, rustc refuses
-  the Rust of 4, and 4 are translated to Rust that behaves differently from
+  result in `corpus/subset/scylla-outcomes.txt`. Last run: all 22 accept
+  samples (13 hand-written, 9 of Scylla's own unit tests) translate to Rust
+  that returns 0; of the 49 reject samples Scylla refuses 34, rustc refuses
+  the Rust of 10, and 5 are translated to Rust that behaves differently from
   the C.
 
 ## How Scylla is invoked

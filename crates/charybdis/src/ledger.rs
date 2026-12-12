@@ -101,10 +101,6 @@ fn quiet(cmd: &mut Command) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn tool(var: &str, default: &str) -> String {
-    std::env::var(var).unwrap_or_else(|_| default.to_string())
-}
-
 /// Appends `int main(void) { return _main(); }` support for programs that
 /// follow the `_main` convention.
 fn shim(dir: &Path, entry: &str, returns: bool) -> Option<PathBuf> {
@@ -231,14 +227,14 @@ pub fn run_program(src: &Path, work: &Path, with_scylla: bool) -> Row {
     }
 
     // 4. Scylla, rustc, run.
-    let mut sc = Command::new(tool("CHARYBDIS_SCYLLA", "scylla"));
+    let mut sc = Command::new("scylla");
     sc.current_dir(&outdir).args(out::scylla_args(&module));
     let rs = outdir.join("rust/src").join(format!("{module}.rs"));
     if !quiet(&mut sc) || !rs.is_file() {
         return row("regular", "-", "scylla-reject");
     }
     let bin = work.join("rust-bin");
-    let mut rc = Command::new(tool("CHARYBDIS_RUSTC", "rustc"));
+    let mut rc = Command::new("rustc");
     rc.args(["--edition", "2021", "-A", "warnings", "-o"])
         .arg(&bin)
         .arg(outdir.join("rust/src/main.rs"));
