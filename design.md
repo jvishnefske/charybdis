@@ -98,6 +98,11 @@ licence.
 | FE-4 | A definition several units see at one header position is one entity; two different external definitions are reported (R-DUPDEF). | `link::tests::header_definitions_seen_by_two_units_are_one_entity`, `duplicate_external_definitions_are_reported` |
 | FE-5 | Type declarations are kept once; conflicting ones are reported (R-ODR). | `link::tests::types_are_deduplicated_and_conflicts_reported` |
 | FE-6 | Tentative, `extern` and initialized declarations of a global merge into its definition; referenced external declarations are kept, unreferenced ones dropped. | `link::tests::tentative_and_extern_globals_merge_into_the_definition`, `referenced_declarations_are_kept_and_unreferenced_dropped` |
+| FE-7 | A record or enum defined inside a record is declared ahead of it (C gives it file scope anyway); a union initializer keeps the member it names; a `va_list` parameter keeps a type that can be declared. An anonymous struct or union member is not modelled and its field cannot compile. | `import::tests::records_defined_inside_a_record_are_declared_before_it`, `union_initializers_name_their_member_and_va_list_keeps_a_declarable_type`, `an_anonymous_member_is_never_a_field_that_declares_nothing`; ledger `unions`; project `zlib` (PRJ-1) |
+| FE-8 | The feature-test macros (`_GNU_SOURCE`, `_FILE_OFFSET_BITS`, ...) that a unit has defined, on the command line or in project files, when it includes its first system header are defined at the top of the output; later ones, those of system headers and `_FORTIFY_SOURCE` are not. When units disagree, the merged program is parsed again and every external function and variable it uses must have the type the units saw; so must the first declaration of an external function in each unit. A difference is reported (R-DECL-MISMATCH), never emitted. | `charybdis_frontend::tests::feature_macros_are_those_in_effect_at_the_first_system_include`, `a_feature_macro_set_after_the_first_include_is_not_carried`, `typedefs_are_expanded_at_every_depth_for_comparison`; `link::tests::an_external_function_declared_two_ways_is_reported_when_used`; `tests/projects.rs::a_feature_macro_defined_too_late_is_not_moved_to_the_top`, `units_that_see_a_libc_function_differently_are_reported`; projects `bzip2` and `zlib` are built without their `-D` flags |
+| FE-9 | A global is emitted after the globals its initializer names. | `link::tests::a_global_comes_after_the_globals_its_initializer_names`, `linking_puts_a_table_after_the_static_it_names` |
+| FE-10 | `inline` is printed only on `static` functions (elsewhere it would make a C99 inline definition without a symbol); the `noreturn` attribute of a function type is dropped, any other attribute leaves the type unmodelled. | `print::tests::inline_is_kept_only_where_it_cannot_remove_the_symbol`, `types::tests::noreturn_is_dropped_and_other_attributes_stay_unmodelled`; project `bzip2` (PRJ-1) |
+| FE-11 | System headers are never project code, whatever way the project is named; when one build makes several programs the duplicate `main` finding says so, and `--exclude <file>` leaves a unit out. | `project::tests::a_bare_file_name_is_held_by_the_current_directory`, `a_database_named_by_a_bare_file_name_has_a_real_root`, `tests/projects.rs::a_build_with_two_programs_is_reported_and_can_be_narrowed`, `system_headers_are_never_project_code` |
 
 ### Subset checker (`charybdis-passes::check`)
 
@@ -144,6 +149,20 @@ the original and the rewritten program and compares stdout and exit code.
 | LED-3 | With Scylla (`nix develop .#e2e`), every regular program is translated, built with rustc and run, and the result compared with the original's. | `tests/ledger.rs` with `CHARYBDIS_E2E=1`; `scripts/ledger.sh` |
 | LED-4 | The ledger is a two-way ratchet: a program that gets less far fails, and so does one that gets further without the ledger being updated. Without Scylla the recorded Rust column is carried over only for programs whose C columns did not change. | `ledger::tests::ratchet_flags_regressions_progress_and_missing_rows`, `without_scylla_the_rust_column_is_kept_or_marked_unknown`, `ledger_text_round_trips` |
 | LED-5 | The Scylla-alone baseline (unmodified programs through Scylla and rustc) is recorded for every c-testsuite program. | `scripts/scylla-alone.sh` (needs Scylla), recorded in `corpus/ledger/c-testsuite-scylla-alone.txt`; `tests/ledger.rs::scylla_alone_baseline_covers_the_corpus` |
+
+### Real projects (`tests/projects.rs`)
+
+Unmodified upstream sources, pinned as flake inputs: bzip2 1.0.8 (8 units,
+its own `main`) and zlib 1.3.2 (15 units, driven by its `test/example.c`
+and `test/minigzip.c`). The units come from `make -n` output through
+`charybdis compdb`.
+
+| Id | Requirement | Test |
+|---|---|---|
+| PRJ-1 | The linked program, written as one C file by `emit`, builds with clang and has the stdout and exit code of the original build on every scenario (compression at three levels, round trip, truncated and foreign input, and for zlib its own API self-test). | `tests/projects.rs::bzip2`, `zlib` |
+| PRJ-2 | The same holds after every rewrite pass (`regularize --partial`). A difference is a `MISCOMPILE`, fails always and cannot be recorded. | `tests/projects.rs::bzip2`, `zlib` |
+| PRJ-3 | The number of findings before and after rewriting is recorded per project as a two-way ratchet. | `corpus/ledger/projects.txt`, checked by the same tests |
+| PRJ-4 | Each scenario states what the original build must do (succeed, fail, or print given bytes), so three builds that fail alike do not pass. | `Expect` in `tests/projects.rs` |
 
 The Rust stage runs locally in the e2e shell, not in CI: the Scylla closure
 (OCaml 5.0, clangml, LLVM 15, KaRaMeL) is built from source by Scylla's own

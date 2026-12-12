@@ -120,6 +120,14 @@ fn fix_anon(tag: &str) -> Option<String> {
 }
 
 fn fix_type(t: &mut QType) {
+    // A `va_list` parameter: clang prints the type the array decays to,
+    // whose struct no header declares. The builtin name means the same.
+    if let Type::Pointer(p) = &t.ty {
+        if matches!(&p.ty, Type::Record { tag, .. } if tag == "__va_list_tag") {
+            t.ty = QType::named("__builtin_va_list").ty;
+            return;
+        }
+    }
     match &mut t.ty {
         Type::Record { tag, .. } | Type::Enum(tag) => {
             if let Some(n) = fix_anon(tag) {
@@ -394,8 +402,14 @@ impl Importer<'_> {
                         es.push(fill.clone());
                     }
                     ExprKind::InitList(es)
-                } else if v.get("field").is_some() {
-                    return Self::unsupported(v, "union initializer");
+                } else if let Some(field) = v.get("field") {
+                    // A union: clang names the one member that is initialized.
+                    match (field.get("name").and_then(Value::as_str), ch) {
+                        (Some(name), [_]) if !name.is_empty() => {
+                            ExprKind::UnionInit(name.to_string(), bx(self, 0))
+                        }
+                        _ => return Self::unsupported(v, "union initializer"),
+                    }
                 } else {
                     ExprKind::InitList(ch.iter().map(|e| self.expr(e)).collect())
                 }
@@ -622,6 +636,107 @@ fn typedef_target(v: &Value) -> Option<&str> {
     }
 }
 
+fn is_tag_decl(v: &Value) -> bool {
+    matches!(kind(v), "RecordDecl" | "EnumDecl")
+}
+
+/// Imports a record or enum declaration into `out`.
+///
+/// A record or enum defined inside a record is imported first, as a
+/// declaration of its own: C gives it file scope anyway, so
+/// `struct a { union { int x; } u; }` and the union declared before
+/// `struct a` mean the same. `anon_names` maps the id of an anonymous
+/// declaration to the typedef that names it.
+fn tag_decl(d: &Value, anon_names: &BTreeMap<&str, &str>, out: &mut Vec<TypeDecl>) {
+    let l = loc(d);
+    let id = d.get("id").and_then(Value::as_str).unwrap_or("");
+    let tag = match d.get("name").and_then(Value::as_str) {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => match anon_names.get(id) {
+            Some(n) => n.to_string(),
+            None => anon_tag(&l.file, l.line, l.col),
+        },
+    };
+    if kind(d) == "EnumDecl" {
+        let mut next: i128 = 0;
+        let mut constants = Vec::new();
+        for c in inner(d).iter().filter(|c| kind(c) == "EnumConstantDecl") {
+            if let Some(v) = inner(c)
+                .first()
+                .and_then(|e| e.get("value"))
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<i128>().ok())
+            {
+                next = v;
+            } else if !inner(c).is_empty() {
+                // Initializer clang did not fold: keep the name, flag the value.
+                next = i128::MIN;
+            }
+            constants.push((
+                c.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                next,
+            ));
+            next = next.saturating_add(1);
+        }
+        out.push(TypeDecl::Enum(EnumDef {
+            tag,
+            constants,
+            loc: l,
+        }));
+        return;
+    }
+    for nested in inner(d).iter().filter(|c| is_tag_decl(c)) {
+        tag_decl(nested, anon_names, out);
+    }
+    let complete = d.get("completeDefinition").and_then(Value::as_bool) == Some(true);
+    let fields = complete.then(|| {
+        inner(d)
+            .iter()
+            .filter(|f| !kind(f).ends_with("Attr") && !is_tag_decl(f))
+            .map(|f| {
+                let name = match kind(f) {
+                    "FieldDecl" => f.get("name").and_then(Value::as_str).unwrap_or(""),
+                    _ => "",
+                };
+                let bit_field = f.get("isBitfield").and_then(Value::as_bool) == Some(true);
+                // Modelled: a named field, and an unnamed bit-field (padding).
+                // An anonymous struct or union member, and the fields reached
+                // through it (`IndirectFieldDecl`), are not: an unnamed member
+                // of a hoisted type would declare nothing and silently change
+                // the layout, so its type is left unknown, which cannot
+                // compile.
+                let modelled = kind(f) == "FieldDecl" && (!name.is_empty() || bit_field);
+                Field {
+                    name: name.to_string(),
+                    ty: if modelled {
+                        ty_of(f)
+                    } else {
+                        QType::new(Type::Unknown(format!("anonymous member ({})", kind(f))))
+                    },
+                    bits: bit_field.then(|| {
+                        inner(f)
+                            .first()
+                            .and_then(|c| c.get("value"))
+                            .and_then(Value::as_str)
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0)
+                    }),
+                    loc: loc(f),
+                }
+            })
+            .collect()
+    });
+    out.push(TypeDecl::Record(Record {
+        tag,
+        union: d.get("tagUsed").and_then(Value::as_str) == Some("union"),
+        fields,
+        loc: l,
+    }));
+}
+
 /// Imports one translation unit from clang's JSON AST text.
 ///
 /// `is_user` decides whether a file belongs to the project; bodies of
@@ -677,14 +792,6 @@ pub fn import_tu(json: &str, path: &str, is_user: &dyn Fn(&str) -> bool) -> Resu
         } else if !l.file.is_empty() && !sys_files.iter().any(|f| **f == *l.file) {
             sys_files.push(l.file.to_string());
         }
-        let id = d.get("id").and_then(Value::as_str).unwrap_or("");
-        let tag_of = |d: &Value| match d.get("name").and_then(Value::as_str) {
-            Some(n) if !n.is_empty() => n.to_string(),
-            _ => match anon_names.get(id) {
-                Some(n) => n.to_string(),
-                None => anon_tag(&l.file, l.line, l.col),
-            },
-        };
         match kind(d) {
             "TypedefDecl" => {
                 let name = d
@@ -699,77 +806,7 @@ pub fn import_tu(json: &str, path: &str, is_user: &dyn Fn(&str) -> bool) -> Resu
                         .push(TypeDecl::Typedef(Typedef { name, ty, loc: l }));
                 }
             }
-            "RecordDecl" if user => {
-                let complete = d.get("completeDefinition").and_then(Value::as_bool) == Some(true);
-                let fields = complete.then(|| {
-                    inner(d)
-                        .iter()
-                        .filter(|f| !kind(f).ends_with("Attr"))
-                        .map(|f| Field {
-                            name: if kind(f) == "FieldDecl" {
-                                f.get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string()
-                            } else {
-                                // Nested record or indirect field: not modelled.
-                                String::new()
-                            },
-                            ty: if kind(f) == "FieldDecl" {
-                                ty_of(f)
-                            } else {
-                                QType::new(Type::Unknown(format!("nested {}", kind(f))))
-                            },
-                            bits: (f.get("isBitfield").and_then(Value::as_bool) == Some(true))
-                                .then(|| {
-                                    inner(f)
-                                        .first()
-                                        .and_then(|c| c.get("value"))
-                                        .and_then(Value::as_str)
-                                        .and_then(|s| s.parse().ok())
-                                        .unwrap_or(0)
-                                }),
-                            loc: loc(f),
-                        })
-                        .collect()
-                });
-                out.types.push(TypeDecl::Record(Record {
-                    tag: tag_of(d),
-                    union: d.get("tagUsed").and_then(Value::as_str) == Some("union"),
-                    fields,
-                    loc: l,
-                }));
-            }
-            "EnumDecl" if user => {
-                let mut next: i128 = 0;
-                let mut constants = Vec::new();
-                for c in inner(d).iter().filter(|c| kind(c) == "EnumConstantDecl") {
-                    if let Some(v) = inner(c)
-                        .first()
-                        .and_then(|e| e.get("value"))
-                        .and_then(Value::as_str)
-                        .and_then(|s| s.parse::<i128>().ok())
-                    {
-                        next = v;
-                    } else if !inner(c).is_empty() {
-                        // Initializer clang did not fold: keep the name, flag the value.
-                        next = i128::MIN;
-                    }
-                    constants.push((
-                        c.get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        next,
-                    ));
-                    next = next.saturating_add(1);
-                }
-                out.types.push(TypeDecl::Enum(EnumDef {
-                    tag: tag_of(d),
-                    constants,
-                    loc: l,
-                }));
-            }
+            "RecordDecl" | "EnumDecl" if user => tag_decl(d, &anon_names, &mut out.types),
             "FunctionDecl" => {
                 imp.locals.clear();
                 out.functions.push(imp.function(d, user));
@@ -838,6 +875,93 @@ mod tests {
         let locs: Vec<String> = tu.globals.iter().map(|g| g.var.loc.to_string()).collect();
         assert_eq!(locs, ["/p/a.c:3:5", "/p/a.c:3:9", "/p/a.c:7:1"]);
         assert!(tu.globals[0].defined && !tu.globals[2].defined);
+    }
+
+    #[test]
+    fn records_defined_inside_a_record_are_declared_before_it() {
+        // typedef struct ct { union { short freq; short code; } fc; enum { A, B } k; } ct;
+        let json = r#"{"kind":"TranslationUnitDecl","inner":[
+          {"id":"1","kind":"RecordDecl","loc":{"file":"/p/d.h","line":2,"col":9},"name":"ct","tagUsed":"struct","completeDefinition":true,"inner":[
+            {"id":"2","kind":"RecordDecl","loc":{"line":3,"col":5},"tagUsed":"union","completeDefinition":true,"inner":[
+              {"id":"3","kind":"FieldDecl","loc":{"line":4,"col":15},"name":"freq","type":{"qualType":"short"}},
+              {"id":"4","kind":"FieldDecl","loc":{"line":5,"col":15},"name":"code","type":{"qualType":"short"}}]},
+            {"id":"5","kind":"FieldDecl","loc":{"line":6,"col":7},"name":"fc","type":{"qualType":"union (unnamed union at /p/d.h:3:5)"}},
+            {"id":"6","kind":"EnumDecl","loc":{"line":7,"col":5},"inner":[
+              {"id":"7","kind":"EnumConstantDecl","name":"A","type":{"qualType":"int"}},
+              {"id":"8","kind":"EnumConstantDecl","name":"B","type":{"qualType":"int"}}]},
+            {"id":"9","kind":"FieldDecl","loc":{"line":7,"col":19},"name":"k","type":{"qualType":"enum (unnamed enum at /p/d.h:7:5)"}}]}]}"#;
+        let tu = import_tu(json, "/p/a.c", &|f| f.starts_with("/p/")).unwrap();
+        let tags: Vec<String> = tu
+            .types
+            .iter()
+            .map(|t| match t {
+                TypeDecl::Record(r) => {
+                    format!("{} {}", if r.union { "union" } else { "struct" }, r.tag)
+                }
+                TypeDecl::Enum(e) => format!("enum {}", e.tag),
+                TypeDecl::Typedef(t) => format!("typedef {}", t.name),
+            })
+            .collect();
+        assert_eq!(tags, ["union anon_d_3_5", "enum anon_d_7_5", "struct ct"]);
+        let TypeDecl::Record(outer) = &tu.types[2] else {
+            panic!("not a record")
+        };
+        let fields: Vec<String> = outer
+            .fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|f| f.ty.declare(&f.name))
+            .collect();
+        assert_eq!(fields, ["union anon_d_3_5 fc", "enum anon_d_7_5 k"]);
+    }
+
+    #[test]
+    fn an_anonymous_member_is_never_a_field_that_declares_nothing() {
+        // struct { int a; struct { int : 32; }; int : 8; } v;
+        // The anonymous struct has no named member, so clang lists only its
+        // implicit unnamed field; printed with the hoisted tag it would
+        // declare nothing and the struct would shrink from 8 bytes to 4.
+        let json = r#"{"kind":"TranslationUnitDecl","inner":[
+          {"id":"1","kind":"RecordDecl","loc":{"file":"/p/a.c","line":1,"col":1},"name":"s","tagUsed":"struct","completeDefinition":true,"inner":[
+            {"id":"2","kind":"FieldDecl","loc":{"line":1,"col":16},"name":"a","type":{"qualType":"int"}},
+            {"id":"3","kind":"RecordDecl","loc":{"line":1,"col":19},"tagUsed":"struct","completeDefinition":true,"inner":[
+              {"id":"4","kind":"FieldDecl","loc":{"line":1,"col":28},"type":{"qualType":"int"},"isBitfield":true,"inner":[
+                {"id":"5","kind":"ConstantExpr","type":{"qualType":"int"},"value":"32"}]}]},
+            {"id":"6","kind":"FieldDecl","loc":{"line":1,"col":19},"isImplicit":true,"type":{"qualType":"struct (anonymous at /p/a.c:1:19)"}},
+            {"id":"7","kind":"FieldDecl","loc":{"line":1,"col":42},"type":{"qualType":"int"},"isBitfield":true,"inner":[
+              {"id":"8","kind":"ConstantExpr","type":{"qualType":"int"},"value":"8"}]}]}]}"#;
+        let tu = import_tu(json, "/p/a.c", &|f| f.starts_with("/p/")).unwrap();
+        let TypeDecl::Record(outer) = tu.types.last().unwrap() else {
+            panic!("not a record")
+        };
+        let fields = outer.fields.as_ref().unwrap();
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields[0].ty, QType::int());
+        assert!(matches!(&fields[1].ty.ty, Type::Unknown(why) if why.contains("anonymous member")));
+        // Unnamed bit-fields are padding and stay.
+        assert_eq!(
+            (fields[2].ty.clone(), fields[2].bits),
+            (QType::int(), Some(8))
+        );
+    }
+
+    #[test]
+    fn union_initializers_name_their_member_and_va_list_keeps_a_declarable_type() {
+        // union u g = { .f = 1.5f };   void log(va_list ap);
+        let json = r#"{"kind":"TranslationUnitDecl","inner":[
+          {"id":"1","kind":"VarDecl","loc":{"file":"/p/a.c","line":1,"col":9},"name":"g","type":{"qualType":"union u"},"init":"c","inner":[
+            {"id":"2","kind":"InitListExpr","type":{"qualType":"union u"},"field":{"id":"9","kind":"FieldDecl","name":"f","type":{"qualType":"float"}},"inner":[
+              {"id":"3","kind":"FloatingLiteral","type":{"qualType":"float"},"value":"1.5"}]}]},
+          {"id":"4","kind":"FunctionDecl","loc":{"line":2,"col":6},"name":"log","type":{"qualType":"void (struct __va_list_tag *)"},"inner":[
+            {"id":"5","kind":"ParmVarDecl","loc":{"line":2,"col":18},"name":"ap","type":{"qualType":"struct __va_list_tag *"}}]}]}"#;
+        let tu = import_tu(json, "/p/a.c", &|f| f.starts_with("/p/")).unwrap();
+        let init = tu.globals[0].var.init.as_ref().unwrap();
+        assert!(matches!(&init.kind, ExprKind::UnionInit(f, _) if f == "f"));
+        assert_eq!(
+            tu.functions[0].params[0].ty.declare("ap"),
+            "__builtin_va_list ap"
+        );
     }
 
     #[test]

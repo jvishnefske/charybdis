@@ -12,6 +12,15 @@
       url = "github:c-testsuite/c-testsuite/5c7275656d751de0e68b2d340a95b5681858ed07";
       flake = false;
     };
+    # Real multi-file projects for the project ledger (not vendored).
+    bzip2-src = {
+      url = "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz";
+      flake = false;
+    };
+    zlib-src = {
+      url = "github:madler/zlib/v1.3.2";
+      flake = false;
+    };
   };
 
   outputs =
@@ -20,6 +29,8 @@
       nixpkgs,
       scylla,
       c-testsuite,
+      bzip2-src,
+      zlib-src,
     }:
     let
       system = "x86_64-linux";
@@ -37,6 +48,8 @@
           pkgs.clang
         ];
         env.C_TESTSUITE = "${c-testsuite}/tests/single-exec";
+        env.BZIP2_SRC = "${bzip2-src}";
+        env.ZLIB_SRC = "${zlib-src}";
       };
       scyllaPkg = import ./nix/scylla.nix {
         inherit pkgs;
@@ -57,6 +70,8 @@
         LLVM_COV = "${llvm.llvm}/bin/llvm-cov";
         LLVM_PROFDATA = "${llvm.llvm}/bin/llvm-profdata";
         C_TESTSUITE = "${c-testsuite}/tests/single-exec";
+        BZIP2_SRC = "${bzip2-src}";
+        ZLIB_SRC = "${zlib-src}";
       };
     in
     {

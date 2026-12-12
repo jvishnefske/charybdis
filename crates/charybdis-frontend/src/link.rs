@@ -162,10 +162,28 @@ pub fn link(name: &str, mut tus: Vec<Tu>) -> (Program, Vec<Diagnostic>) {
     // Functions.
     let mut fn_index: BTreeMap<String, usize> = BTreeMap::new();
     let mut decls: BTreeMap<String, Function> = BTreeMap::new();
+    let mut decl_conflicts: Vec<(String, Loc, Loc)> = Vec::new();
     for tu in &mut tus {
+        // Within one unit a function may be declared again in other words
+        // (glibc's fortified wrappers repeat `fprintf`, `read`, ...); the
+        // first declaration is the one that names its type.
+        let mut declared_here: BTreeSet<String> = BTreeSet::new();
         for f in std::mem::take(&mut tu.functions) {
             if f.body.is_none() {
-                decls.entry(f.name.clone()).or_insert(f);
+                let first_here = declared_here.insert(f.name.clone());
+                match decls.get(&f.name) {
+                    None => {
+                        decls.insert(f.name.clone(), f);
+                    }
+                    // Two units were told different things about one
+                    // external function (the C library declares some
+                    // functions by feature-test macro): only one of them
+                    // can be right for the merged program.
+                    Some(first) if first_here && !same_signature(first, &f) => {
+                        decl_conflicts.push((f.name.clone(), f.loc.clone(), first.loc.clone()));
+                    }
+                    Some(_) => {}
+                }
                 continue;
             }
             match fn_index.get(&f.name) {
@@ -221,6 +239,7 @@ pub fn link(name: &str, mut tus: Vec<Tu>) -> (Program, Vec<Diagnostic>) {
             }
         }
     }
+    p.globals = initializer_order(std::mem::take(&mut p.globals));
     for g in &mut p.globals {
         // After linking, a defined global no longer needs `extern`.
         if g.defined && g.var.storage == Storage::Extern {
@@ -251,6 +270,15 @@ pub fn link(name: &str, mut tus: Vec<Tu>) -> (Program, Vec<Diagnostic>) {
             referenced(i, &mut refs);
         }
     }
+    for (name, loc, first) in decl_conflicts {
+        if refs.contains(&name) && !fn_index.contains_key(&name) {
+            diags.push(Diagnostic::new(
+                "R-DECL-MISMATCH",
+                &loc,
+                format!("`{name}` is declared with another type at {first}"),
+            ));
+        }
+    }
     for n in &refs {
         if !fn_index.contains_key(n) {
             if let Some(d) = decls.remove(n) {
@@ -264,6 +292,70 @@ pub fn link(name: &str, mut tus: Vec<Tu>) -> (Program, Vec<Diagnostic>) {
         }
     }
     (p, diags)
+}
+
+/// Orders globals so that each comes after the globals its initializer
+/// names, otherwise keeping the given order.
+///
+/// A global takes the place of its first declaration, which may be an
+/// `extern` in a header seen long before the unit that defines it; its
+/// initializer can then name a `static` of the defining unit that would be
+/// printed later, and C has no way to declare an array of unknown content
+/// ahead of its use in a constant initializer.
+fn initializer_order(globals: Vec<Global>) -> Vec<Global> {
+    let index: BTreeMap<String, usize> = globals
+        .iter()
+        .enumerate()
+        .map(|(i, g)| (g.var.name.clone(), i))
+        .collect();
+    let deps: Vec<Vec<usize>> = globals
+        .iter()
+        .map(|g| {
+            let mut names = BTreeSet::new();
+            if let Some(init) = &g.var.init {
+                referenced(init, &mut names);
+            }
+            names.iter().filter_map(|n| index.get(n).copied()).collect()
+        })
+        .collect();
+    // Depth-first, in the given order; `state` is 0 new, 1 open, 2 placed.
+    // An open global met again is a cycle (`int *p = &q; int *q = &p;`
+    // needs a declaration first) and is left where the walk finds it.
+    let mut state = vec![0u8; globals.len()];
+    let mut order = Vec::with_capacity(globals.len());
+    for start in 0..globals.len() {
+        let mut stack = vec![(start, 0usize)];
+        while let Some((g, next)) = stack.pop() {
+            if next == 0 {
+                if state[g] != 0 {
+                    continue;
+                }
+                state[g] = 1;
+            }
+            match deps[g].get(next) {
+                Some(&d) => {
+                    stack.push((g, next + 1));
+                    if state[d] == 0 {
+                        stack.push((d, 0));
+                    }
+                }
+                None => {
+                    state[g] = 2;
+                    order.push(g);
+                }
+            }
+        }
+    }
+    let mut slots: Vec<Option<Global>> = globals.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// True when two declarations of a function agree on its type.
+fn same_signature(a: &Function, b: &Function) -> bool {
+    a.ret == b.ret
+        && a.variadic == b.variadic
+        && a.params.len() == b.params.len()
+        && a.params.iter().zip(&b.params).all(|(x, y)| x.ty == y.ty)
 }
 
 fn same_type_decl(a: &TypeDecl, b: &TypeDecl) -> bool {
@@ -466,5 +558,131 @@ mod tests {
         assert_eq!(p.globals.len(), 1);
         assert!(p.globals[0].defined && p.globals[0].var.init.is_some());
         assert_eq!(p.globals[0].var.storage, Storage::None);
+    }
+
+    #[test]
+    fn an_external_function_declared_two_ways_is_reported_when_used() {
+        // strerror_r: `int` in one unit, `char *` under _GNU_SOURCE in another.
+        let decl = |file: &str, ret: QType, name: &str| {
+            let mut f = func(name, Storage::None, l(file, 1), None);
+            f.ret = ret;
+            f.system = true;
+            f
+        };
+        let user = |file: &str| func("main", Storage::None, l(file, 9), Some(call("strerror_r")));
+        let a = tu(
+            "/p/a.c",
+            vec![
+                decl("/usr/string.h", QType::int(), "strerror_r"),
+                decl("/usr/string.h", QType::int(), "unused"),
+                user("/p/a.c"),
+            ],
+        );
+        let gnu = QType::new(Type::Char).ptr_to();
+        let b = tu(
+            "/p/b.c",
+            vec![
+                decl("/usr/string.h", gnu.clone(), "strerror_r"),
+                decl("/usr/string.h", gnu, "unused"),
+            ],
+        );
+        let (_, d) = link("p", vec![a, b]);
+        // `unused` differs too, but nothing calls it.
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].rule, "R-DECL-MISMATCH");
+        assert!(d[0]
+            .message
+            .starts_with("`strerror_r` is declared with another type"));
+    }
+
+    #[test]
+    fn linking_puts_a_table_after_the_static_it_names() {
+        // Lua's ltm.c: the table is declared `extern` in a header that an
+        // earlier unit includes, and defined after a `static` it names.
+        let g = |name: &str, init: Option<&str>, storage, defined, file: &str, line| Global {
+            var: VarDecl {
+                name: name.into(),
+                ty: QType::int(),
+                init: init.map(|n| {
+                    Expr::new(
+                        ExprKind::Ref {
+                            name: n.into(),
+                            kind: RefKind::Global,
+                        },
+                        QType::int(),
+                        Loc::default(),
+                    )
+                }),
+                storage,
+                loc: l(file, line),
+            },
+            defined,
+            system: false,
+        };
+        let mut a = tu("/p/a.c", vec![]);
+        a.globals = vec![g("table", None, Storage::Extern, false, "/p/t.h", 1)];
+        let mut b = tu("/p/b.c", vec![]);
+        b.globals = vec![
+            g("name", None, Storage::Static, true, "/p/b.c", 1),
+            g("table", Some("name"), Storage::None, true, "/p/b.c", 2),
+        ];
+        let (p, d) = link("p", vec![a, b]);
+        assert!(d.is_empty());
+        let names: Vec<&str> = p.globals.iter().map(|g| g.var.name.as_str()).collect();
+        assert_eq!(names, ["name", "table"]);
+    }
+
+    #[test]
+    fn a_global_comes_after_the_globals_its_initializer_names() {
+        let g = |name: &str, init: Option<&str>| Global {
+            var: VarDecl {
+                name: name.into(),
+                ty: QType::int(),
+                init: init.map(|n| {
+                    Expr::new(
+                        ExprKind::Ref {
+                            name: n.into(),
+                            kind: RefKind::Global,
+                        },
+                        QType::int(),
+                        Loc::default(),
+                    )
+                }),
+                storage: Storage::None,
+                loc: l("/p/a.c", 1),
+            },
+            defined: true,
+            system: false,
+        };
+        let order = |gs: Vec<Global>| -> Vec<String> {
+            initializer_order(gs)
+                .into_iter()
+                .map(|g| g.var.name)
+                .collect()
+        };
+        // Lua's ltm.c: the table was declared `extern` in a header first.
+        assert_eq!(
+            order(vec![
+                g("table", Some("name")),
+                g("other", None),
+                g("name", None)
+            ]),
+            ["name", "table", "other"]
+        );
+        assert_eq!(
+            order(vec![g("a", Some("b")), g("b", Some("c")), g("c", None)]),
+            ["c", "b", "a"]
+        );
+        // Already in order: untouched.
+        assert_eq!(
+            order(vec![g("x", None), g("y", Some("x")), g("z", Some("y"))]),
+            ["x", "y", "z"]
+        );
+        // A cycle loses nothing; a name outside the program is ignored.
+        assert_eq!(
+            order(vec![g("p", Some("q")), g("q", Some("p"))]),
+            ["q", "p"]
+        );
+        assert_eq!(order(vec![g("e", Some("libc_thing"))]), ["e"]);
     }
 }

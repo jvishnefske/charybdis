@@ -250,9 +250,12 @@ typedef int pair[2];
 int _main(void) { pair a = { 0, 0 }; return a[0]; }
 === reject R-UNSUPPORTED statement_expression
 int _main(void) { int x = ({ 0; }); return x; }
-=== reject R-ANON-FIELD nested_member
+=== reject R-TAG-TYPEDEF nested_record
 typedef struct { int a; struct { int b; } in; } outer;
 int _main(void) { outer o = { 0, { 0 } }; return o.a + o.in.b; }
+=== reject R-ANON-FIELD anonymous_member
+typedef struct { int a; struct { int b; }; } outer;
+int _main(void) { outer o = { 0, { 0 } }; return o.a + o.b; }
 === reject R-SWITCH-SHAPE statement_before_case
 int _main(void) {
   int x = 0;

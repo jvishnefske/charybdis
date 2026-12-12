@@ -139,14 +139,27 @@ fn dir_name(p: &Path) -> String {
         .collect()
 }
 
+/// The directory that holds `file`. The parent of a bare file name is the
+/// empty path, which is a prefix of every path: returning it as a project
+/// root would make every system header count as project code.
+fn holding_dir(file: &Path) -> &Path {
+    file.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 /// Reads a `compile_commands.json`. The project root is `root` or, when
 /// absent, the directory that holds the file.
 pub fn from_compile_commands(path: &Path, root: Option<&Path>) -> Result<Project, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_compile_commands(&text, path, root)
+}
+
+/// The project described by the text of the compilation database at `path`.
+fn parse_compile_commands(text: &str, path: &Path, root: Option<&Path>) -> Result<Project, String> {
     let entries: Vec<Entry> =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let base = path.parent().unwrap_or(Path::new("."));
-    let root = root.unwrap_or(base);
+        serde_json::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let root = root.unwrap_or(holding_dir(path));
     let root = root.canonicalize().unwrap_or(root.to_path_buf());
     let mut units = Vec::new();
     for e in entries {
@@ -346,6 +359,27 @@ mod tests {
             parse_flags(&args),
             s(&["-Iinc", "-I", "inc2", "-DX=1", "-std=c11", "-fno-common"])
         );
+    }
+
+    #[test]
+    fn a_bare_file_name_is_held_by_the_current_directory() {
+        assert_eq!(
+            holding_dir(Path::new("compile_commands.json")),
+            Path::new(".")
+        );
+        assert_eq!(holding_dir(Path::new("b/cc.json")), Path::new("b"));
+    }
+
+    #[test]
+    fn a_database_named_by_a_bare_file_name_has_a_real_root() {
+        // With the empty path as root every file, glibc's headers included,
+        // would be "under the project".
+        let p = parse_compile_commands("[]", Path::new("compile_commands.json"), None).unwrap();
+        assert_eq!(
+            p.root,
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+        assert!(!Path::new("/usr/include/stdio.h").starts_with(&p.root));
     }
 
     #[test]

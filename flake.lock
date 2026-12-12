@@ -1,5 +1,18 @@
 {
   "nodes": {
+    "bzip2-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1563040227,
+        "narHash": "sha256-Uvi4JZPPERK3gym4yoaeTEJwKXF5brBAEN7GgF+iF6g=",
+        "type": "tarball",
+        "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"
+      }
+    },
     "c-testsuite": {
       "flake": false,
       "locked": {
@@ -147,9 +160,11 @@
     },
     "root": {
       "inputs": {
+        "bzip2-src": "bzip2-src",
         "c-testsuite": "c-testsuite",
         "nixpkgs": "nixpkgs",
-        "scylla": "scylla"
+        "scylla": "scylla",
+        "zlib-src": "zlib-src"
       }
     },
     "rust-overlay": {
@@ -211,6 +226,23 @@
       "original": {
         "owner": "nix-systems",
         "repo": "default",
+        "type": "github"
+      }
+    },
+    "zlib-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1771333279,
+        "narHash": "sha256-Sthd9RsydSLaITNlBp6g1X35WKZdS4h7gr0QhRqdGoI=",
+        "owner": "madler",
+        "repo": "zlib",
+        "rev": "da607da739fa6047df13e66a2af6b8bec7c2a498",
+        "type": "github"
+      },
+      "original": {
+        "owner": "madler",
+        "ref": "v1.3.2",
+        "repo": "zlib",
         "type": "github"
       }
     }

@@ -13,7 +13,7 @@ against the real tool.
   `scripts/validate-subset.sh` runs Scylla and rustc on each and records the
   result in `corpus/subset/scylla-outcomes.txt`. Last run: all 22 accept
   samples (13 hand-written, 9 of Scylla's own unit tests) translate to Rust
-  that returns 0; of the 49 reject samples Scylla refuses 34, rustc refuses
+  that returns 0; of the 50 reject samples Scylla refuses 35, rustc refuses
   the Rust of 10, and 5 are translated to Rust that behaves differently from
   the C.
 
@@ -54,7 +54,7 @@ these are Scylla defects that charybdis must regularize around or refuse.
 | R-TAG-TYPEDEF | A struct or enum is usable only if some typedef names it (`typedef struct s {...} t;` or `typedef struct s t; struct s {...};`). `struct s` alone is not translated. | C2A:451-457 (lookup in `elaborated_map`), C2A:2423-2440 (the map is filled by typedefs only) | reject |
 | R-UNION | No unions (only as the payload of a `scylla_adt` tagged union, which charybdis does not emit). | C2A:2230-2236 | reject |
 | R-BITFIELD | No bit-fields. | C2A:2212 `assert (bitwidth = None)` | reject |
-| R-ANON-FIELD | Struct members are named fields; no nested or anonymous records. | C2A:2218 | reject |
+| R-ANON-FIELD | Struct members are named fields; no anonymous struct or union members. (A record defined inside a record with a named field is declared ahead of it by the front end and falls under R-TAG-TYPEDEF.) | C2A:2218 | reject |
 | R-TYPEDEF | A typedef aliases a struct, an enum, a pointer, a builtin or another typedef; array and function typedefs are dropped. | C2A:2532-2543 | reject |
 | R-VARIADIC | No variadic functions or calls to them. | C2A:442, C2A:2165 `assert (not params.variadic)` | reject |
 | R-ARRAY-UNSIZED | Arrays have a constant size. | C2A:433, C2A:458 | reject |
@@ -119,6 +119,7 @@ these are Scylla defects that charybdis must regularize around or refuse.
 |---|---|
 | R-DUPDEF | Two different external definitions of one function or global. |
 | R-ODR | One struct, enum or typedef name with different definitions in different translation units. |
+| R-DECL-MISMATCH | An external function or variable the program uses has one type for some translation units and another for others, or for the merged file: the units set different feature-test macros (`strerror_r` returns `int`, or `char *` under `_GNU_SOURCE`). |
 
 ## What the checker cannot see
 

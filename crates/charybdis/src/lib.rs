@@ -14,7 +14,8 @@ charybdis: whole-project C to the regular C subset Scylla translates to Rust
 Usage: charybdis <command> [options] <project> [-- <compiler flags>]
 
 <project> is a compile_commands.json, a directory (with or without one) or
-a single .c file.
+a single .c file. `--exclude <file>` leaves a translation unit out (repeat
+it; needed when one build makes several programs).
 
 Commands:
   check-regular <project>   report every construct outside the Scylla subset
@@ -37,7 +38,7 @@ struct Args {
 }
 
 /// Options that take a value.
-const VALUED: &[&str] = &["-o", "--ledger"];
+const VALUED: &[&str] = &["-o", "--ledger", "--exclude"];
 
 fn parse(args: &[String]) -> Args {
     let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
@@ -64,18 +65,41 @@ impl Args {
     fn has(&self, name: &str) -> bool {
         self.opts.iter().any(|(n, _)| n == name)
     }
-    fn opt(&self, name: &str) -> Option<&str> {
+    fn opt<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        self.all(name).next()
+    }
+    /// Every value given for an option that may be repeated.
+    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
         self.opts
             .iter()
-            .find(|(n, _)| n == name)
-            .and_then(|(_, v)| v.as_deref())
+            .filter(move |(n, _)| n == name)
+            .filter_map(|(_, v)| v.as_deref())
     }
 }
 
-/// Loads and links the project named on the command line.
-pub fn load(path: &str, flags: &[String]) -> Result<(Program, Vec<Diagnostic>), String> {
-    let proj = project::open(&PathBuf::from(path), flags)?;
-    charybdis_frontend::load(&proj)
+/// Loads and links the project named on the command line, without the
+/// units whose path ends in one of `exclude`.
+fn load(a: &Args, path: &str) -> Result<(Program, Vec<Diagnostic>), String> {
+    let mut proj = project::open(&PathBuf::from(path), &a.flags)?;
+    if a.opts.iter().any(|(n, v)| n == "--exclude" && v.is_none()) {
+        return Err("--exclude needs a file".into());
+    }
+    for ex in a.all("--exclude") {
+        let before = proj.units.len();
+        proj.units.retain(|u| !u.file.ends_with(ex));
+        if proj.units.len() == before {
+            return Err(format!("--exclude {ex}: no translation unit has that path"));
+        }
+    }
+    let (program, mut diags) = charybdis_frontend::load(&proj)?;
+    for d in &mut diags {
+        if d.rule == "R-DUPDEF" && d.message.starts_with("`main`") {
+            d.message.push_str(
+                "; the build makes several programs: keep one with `--exclude <file>` for each other",
+            );
+        }
+    }
+    Ok((program, diags))
 }
 
 fn report(diags: &[Diagnostic], out: &mut String) {
@@ -91,7 +115,7 @@ fn command(a: &Args, out: &mut String) -> Result<u8, String> {
             Ok(0)
         }
         (Some("check-regular"), Some(path)) => {
-            let (program, mut diags) = load(path, &a.flags)?;
+            let (program, mut diags) = load(a, path)?;
             diags.extend(charybdis_passes::check::check(&program));
             report(&diags, out);
             if diags.is_empty() {
@@ -108,7 +132,7 @@ fn command(a: &Args, out: &mut String) -> Result<u8, String> {
             }
         }
         (Some("emit"), Some(path)) => {
-            let (program, diags) = load(path, &a.flags)?;
+            let (program, diags) = load(a, path)?;
             if !diags.is_empty() {
                 let mut e = String::new();
                 report(&diags, &mut e);
@@ -121,7 +145,7 @@ fn command(a: &Args, out: &mut String) -> Result<u8, String> {
             let dir = a
                 .opt("-o")
                 .ok_or("regularize needs `-o <output directory>`")?;
-            let (mut program, diags) = load(path, &a.flags)?;
+            let (mut program, diags) = load(a, path)?;
             if !diags.is_empty() {
                 report(&diags, out);
                 return Ok(1);

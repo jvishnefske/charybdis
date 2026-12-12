@@ -30,7 +30,7 @@ file records each decision and the run that justified it.
 ## A comparison that should not be over-read
 
 transpiler5's c-testsuite ledger records 220 of 220 programs passing.
-charybdis's records 133 of 220 reaching equivalent Rust
+charybdis's records 134 of 220 reaching equivalent Rust
 (`corpus/ledger/c-testsuite.txt`). The numbers measure different things:
 transpiler5 emits Rust itself and can choose any encoding, while charybdis
 must first reach the small input language of Scylla, which has no strings,
