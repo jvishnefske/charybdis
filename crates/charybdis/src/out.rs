@@ -16,8 +16,13 @@ const RUST_KEYWORDS: &[&str] = &[
     "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
 ];
 
+/// Names the output crate already uses or that would hide the standard
+/// library: the crate roots, the runtime module, and `std`, `core`, `alloc`.
+const CRATE_NAMES: &[&str] = &["main", "lib", "charybdis_rt", "std", "core", "alloc"];
+
 /// Rust module (and C file stem) for a project name: a lowercase
-/// identifier that is not `main` or the runtime's name.
+/// identifier that is not a keyword, not only underscores, and not one of
+/// [`CRATE_NAMES`].
 pub fn module_name(name: &str) -> String {
     let mut s: String = name
         .chars()
@@ -31,8 +36,8 @@ pub fn module_name(name: &str) -> String {
         .collect();
     if s.is_empty()
         || s.starts_with(|c: char| c.is_ascii_digit())
-        || s == "main"
-        || s == "charybdis_rt"
+        || s.chars().all(|c| c == '_')
+        || CRATE_NAMES.contains(&s.as_str())
         || RUST_KEYWORDS.contains(&s.as_str())
     {
         s.insert_str(0, "p_");
@@ -144,6 +149,12 @@ mod tests {
         assert_eq!(module_name("static"), "p_static");
         assert_eq!(module_name("enum"), "p_enum");
         assert_eq!(module_name(""), "p_");
+        // `pub mod lib;` in lib.rs, `mod _;`, and a module that hides `std`.
+        assert_eq!(module_name("lib"), "p_lib");
+        assert_eq!(module_name("Lib"), "p_lib");
+        assert_eq!(module_name("_"), "p__");
+        assert_eq!(module_name("std"), "p_std");
+        assert_eq!(module_name("charybdis_rt"), "p_charybdis_rt");
     }
 
     #[test]

@@ -14,29 +14,35 @@ use std::collections::BTreeSet;
 pub const RT_HEADER: &str = "charybdis_rt.h";
 
 /// libc calls Scylla translates itself (ClangToAst.ml `is_memcpy` ...),
-/// each in the shapes R-ALLOC and R-MEMFN describe. `exit` is not among
-/// them: Scylla turns it into a panic, which is another exit code.
-pub const SPECIAL: &[&str] = &[
+/// each in the shapes R-ALLOC and R-MEMFN describe.
+pub const SPECIAL: &[&str] = &["memcpy", "memset", "malloc", "calloc", "free"];
+
+/// Every name Scylla gives a meaning of its own, whatever the program
+/// declares under it (ClangToAst.ml `is_known_name`): the calls above, and
+/// those charybdis does not accept. `exit` becomes a panic, which is
+/// another exit code; the fortified builtins drop their fourth argument.
+const SCYLLA_NAMES: &[&str] = &[
     "memcpy",
-    "__builtin___memcpy_chk",
     "memset",
-    "__builtin___memset_chk",
     "malloc",
     "calloc",
     "free",
+    "exit",
+    "__builtin___memcpy_chk",
+    "__builtin___memset_chk",
 ];
 
 const ALLOCATORS: &[&str] = &["malloc", "calloc"];
 
-/// `e` without the pointer conversions around it: the implicit ones to and
-/// from `void *` that calling an allocator or a memory function implies,
-/// and an explicit `(T *)` on the result of `malloc`.
+/// `e` without the implicit pointer conversions around it: those to and
+/// from `void *` that calling an allocator or a memory function implies.
+/// Scylla does not see implicit conversions; an explicit cast it does.
 fn through_pointer_casts(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Cast {
             kind: CastKind::PtrBitCast | CastKind::NoOp,
+            implicit: true,
             expr,
-            ..
         } => through_pointer_casts(expr),
         _ => e,
     }
@@ -69,6 +75,10 @@ enum Ctx {
 struct Checker<'a> {
     p: &'a Program,
     diags: Vec<Diagnostic>,
+    /// True while the declaration being checked is where Scylla looks for
+    /// an allocation: one variable, in a block, with a statement after it
+    /// (ClangToAst.ml, the `Decl [ Var ] :: rest` cases of `translate_stmts`).
+    allocation_place: bool,
     user_typedefs: BTreeSet<&'a str>,
     typedefd_tags: BTreeSet<&'a str>,
 }
@@ -226,7 +236,7 @@ impl Checker<'_> {
         }
     }
 
-    fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr]) {
+    fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr], ctx: Ctx) {
         let c = callee.strip_implicit();
         let ExprKind::Ref {
             name,
@@ -238,9 +248,10 @@ impl Checker<'_> {
             args.iter().for_each(|a| self.expr(a, Ctx::Value));
             return;
         };
-        let defined = self.p.function(name).is_some_and(|f| f.body.is_some());
-        if !defined && SPECIAL.contains(&name.as_str()) {
-            return self.memory_call(e, name, args);
+        // By name alone, as Scylla does: a project function called `free` is
+        // still `free` to it (and is reported where it is defined).
+        if SPECIAL.contains(&name.as_str()) {
+            return self.memory_call(e, name, args, ctx);
         }
         match self.p.function(name) {
             Some(f) if f.body.is_some() => {}
@@ -261,22 +272,28 @@ impl Checker<'_> {
         }
     }
 
-    /// The element type of a buffer argument, without qualifiers.
-    fn element(&self, e: &Expr) -> Option<Type> {
+    /// The element type of a buffer argument as it is spelled, without
+    /// qualifiers. Scylla compares these by name: `size_t` is not
+    /// `uint64_t` to it, so typedefs are not expanded here either.
+    fn element(&self, e: &Expr) -> Option<QType> {
         match self.p.resolve(&through_pointer_casts(e).ty).ty {
-            Type::Pointer(t) | Type::Array(t, _) => Some(self.p.resolve(&t).ty),
+            Type::Pointer(t) | Type::Array(t, _) => Some(t.unqualified()),
             _ => None,
         }
     }
 
-    /// True when `len` is `count * sizeof(T)` for the element type `T`;
-    /// `count` is then checked as an ordinary expression.
-    fn counted_length(&mut self, len: &Expr, elem: &Option<Type>) -> bool {
-        let ExprKind::Binary(BinOp::Mul, count, size) = &len.strip_implicit().kind else {
-            return false;
-        };
-        let measured = sizeof_operand(size).map(|t| self.p.resolve(t).ty);
-        if elem.is_none() || measured != *elem {
+    /// True when `t`, after typedefs, is an integer type proper.
+    fn integer(&self, t: &QType) -> bool {
+        matches!(self.p.resolve(t).ty, Type::Int { .. })
+    }
+
+    /// True when `size` is `sizeof` of exactly the element type and `count`
+    /// is an integer; `count` is then checked as an ordinary expression. A
+    /// floating count would be truncated before the multiplication by
+    /// Scylla and after it by C.
+    fn counted(&mut self, count: &Expr, size: &Expr, elem: &Option<QType>) -> bool {
+        let measured = sizeof_operand(size).map(QType::unqualified);
+        if elem.is_none() || measured != *elem || !self.integer(&count.strip_implicit().ty) {
             return false;
         }
         self.expr(count, Ctx::Value);
@@ -285,8 +302,10 @@ impl Checker<'_> {
 
     /// R-ALLOC, R-MEMFN, R-MEMSET: a call to one of the functions Scylla
     /// translates itself, anywhere but in the initializer of a declaration
-    /// (see [`Checker::allocation`]).
-    fn memory_call(&mut self, e: &Expr, name: &str, args: &[Expr]) {
+    /// (see [`Checker::allocation`]). Only what was measured against Scylla
+    /// is accepted: `memcpy(d, s, n * sizeof(T))`, `memset(d, 0, n *
+    /// sizeof(T))` and `free(p)`, as statements, on integer elements.
+    fn memory_call(&mut self, e: &Expr, name: &str, args: &[Expr], ctx: Ctx) {
         if ALLOCATORS.contains(&name) {
             self.err(
                 "R-ALLOC",
@@ -296,104 +315,123 @@ impl Checker<'_> {
             args.iter().for_each(|a| self.expr(a, Ctx::Value));
             return;
         }
-        // The conversion of a buffer to `void *` is part of the call.
-        let buffers = if name.contains("memcpy") { 2 } else { 1 };
-        for a in args.iter().take(buffers) {
+        if !matches!(ctx, Ctx::Stmt) {
+            self.err(
+                "R-MEMFN",
+                &e.loc,
+                format!("the value of `{name}` is used; Scylla translates the call as a statement"),
+            );
+        }
+        let wanted = if name == "free" { 1 } else { 3 };
+        if args.len() != wanted {
+            self.err(
+                "R-MEMFN",
+                &e.loc,
+                format!("`{name}` takes {wanted} argument(s)"),
+            );
+            args.iter().for_each(|a| self.expr(a, Ctx::Value));
+            return;
+        }
+        // The implicit conversion of a buffer to `void *` is part of the
+        // call; an explicit cast is a cast like any other.
+        let buffers = if name == "memcpy" { 2 } else { 1 };
+        for a in &args[..buffers] {
             self.expr(through_pointer_casts(a), Ctx::Value);
         }
         if name == "free" {
             return;
         }
-        let elem = args.first().and_then(|d| self.element(d));
-        if name.contains("memcpy") && args.get(1).and_then(|s| self.element(s)) != elem {
+        let elem = self.element(&args[0]);
+        if !elem.as_ref().is_some_and(|t| self.integer(t)) {
+            self.err(
+                "R-MEMFN",
+                &e.loc,
+                format!("`{name}` on a buffer whose elements are not integers"),
+            );
+        }
+        if name == "memcpy" && self.element(&args[1]) != elem {
             self.err(
                 "R-MEMFN",
                 &e.loc,
                 "`memcpy` between buffers of different element types",
             );
         }
-        if name.contains("memset") {
-            // Scylla fills elements with the value; C fills bytes with it.
-            // They agree for 0 and for one-byte elements.
-            let value = args.get(1).map(|v| &v.strip_implicit().kind);
-            let bytes = elem
-                .as_ref()
-                .and_then(|t| self.p.int_info(&QType::new(t.clone())))
-                .is_some_and(|(bits, _)| bits == 8);
-            if !bytes && !matches!(value, Some(ExprKind::IntLit(0))) {
+        if name == "memset" {
+            // Scylla sets each element to the value; C sets each byte.
+            // They agree for 0, which is all that is accepted.
+            if !matches!(args[1].strip_implicit().kind, ExprKind::IntLit(0)) {
                 self.err(
                     "R-MEMSET",
                     &e.loc,
-                    "`memset` with a value other than 0 on elements wider than a byte \
+                    "`memset` with a value other than the literal 0 \
                      (Scylla sets each element, C each byte)",
                 );
             }
-            if let Some(v) = args.get(1) {
-                self.expr(v, Ctx::Value);
-            }
+            self.expr(&args[1], Ctx::Value);
         }
-        match args.get(2) {
-            Some(len) if self.counted_length(len, &elem) => {}
-            _ => self.err(
+        let counted = match &args[2].strip_implicit().kind {
+            ExprKind::Binary(BinOp::Mul, count, size) => self.counted(count, size, &elem),
+            _ => false,
+        };
+        if !counted {
+            self.err(
                 "R-MEMFN",
                 &e.loc,
-                "the length is not `count * sizeof(T)` for the element type `T`",
-            ),
+                "the length is not `count * sizeof(T)` for the element type `T` and an integer count",
+            );
         }
     }
 
     /// R-ALLOC: `T *x = malloc(n * sizeof(T))`, `malloc(sizeof(T))` and
     /// `T *x = calloc(n, sizeof(T))` for an integer type `T`, optionally
-    /// with a cast to `T *`. Returns false when `init` is not a call to an
-    /// allocator at all.
+    /// with one cast to `T *`, where Scylla looks for it: the declaration
+    /// of one variable, of a type written as a pointer, that is not the
+    /// last statement of its block (`allocation_place`). Returns false when
+    /// `init` is not such a call at all; an allocator buried deeper is then
+    /// found by [`Checker::memory_call`].
     fn allocation(&mut self, d: &VarDecl, init: &Expr) -> bool {
-        let call = through_pointer_casts(init);
+        let mut call = init.strip_implicit();
+        let mut cast_ok = true;
+        if let ExprKind::Cast {
+            implicit: false,
+            kind: CastKind::PtrBitCast | CastKind::NoOp,
+            expr,
+        } = &call.kind
+        {
+            cast_ok = call.ty.unqualified() == d.ty.unqualified();
+            call = expr.strip_implicit();
+        }
+        let ExprKind::Call(_, args) = &call.kind else {
+            return false;
+        };
         if !is_call_to(call, ALLOCATORS) {
             return false;
         }
-        let ExprKind::Call(callee, args) = &call.kind else {
-            return false;
-        };
         let calloc = is_call_to(call, &["calloc"]);
-        let defined = matches!(&callee.strip_implicit().kind,
-            ExprKind::Ref { name, .. } if self.p.function(name).is_some_and(|f| f.body.is_some()));
-        if defined {
-            // The project's own function of that name: an ordinary call.
-            return false;
-        }
-        let elem = match self.p.resolve(&d.ty).ty {
-            Type::Pointer(t) => Some(self.p.resolve(&t).ty),
+        let elem = match &d.ty.ty {
+            Type::Pointer(t) => Some(t.unqualified()),
             _ => None,
         };
-        let integer = matches!(elem, Some(Type::Int { .. }));
-        let sized =
-            |c: &mut Self, size: &Expr| sizeof_operand(size).map(|t| c.p.resolve(t).ty) == elem;
+        let integer = elem.as_ref().is_some_and(|t| self.integer(t));
+        let sized = |size: &Expr| sizeof_operand(size).map(QType::unqualified) == elem;
         let shape = match (calloc, args.as_slice()) {
-            (true, [count, size]) if sized(self, size) => {
-                self.expr(count, Ctx::Value);
-                true
-            }
-            (false, [size]) if sized(self, size) => true,
+            (true, [count, size]) => self.counted(count, size, &elem),
+            (false, [size]) if sized(size) => true,
             (false, [size]) => match &size.strip_implicit().kind {
-                ExprKind::Binary(BinOp::Mul, a, b) if sized(self, b) => {
-                    self.expr(a, Ctx::Value);
-                    true
-                }
-                ExprKind::Binary(BinOp::Mul, a, b) if sized(self, a) => {
-                    self.expr(b, Ctx::Value);
-                    true
-                }
+                ExprKind::Binary(BinOp::Mul, a, b) if sized(b) => self.counted(a, b, &elem),
+                ExprKind::Binary(BinOp::Mul, a, b) if sized(a) => self.counted(b, a, &elem),
                 _ => false,
             },
             _ => false,
         };
-        if !integer || !shape {
+        if !(integer && shape && cast_ok && self.allocation_place) {
             self.err(
                 "R-ALLOC",
                 &init.loc,
                 format!(
-                    "allocation of `{}` is not `T *x = malloc(n * sizeof(T))` or \
-                     `calloc(n, sizeof(T))` for an integer type `T`",
+                    "allocation of `{}` is not `T *x = malloc(n * sizeof(T));` or \
+                     `calloc(n, sizeof(T))` for an integer type `T`, alone in a declaration \
+                     that other statements follow",
                     d.name
                 ),
             );
@@ -579,7 +617,7 @@ impl Checker<'_> {
                 self.expr(t, Ctx::Value);
                 self.expr(f, Ctx::Value);
             }
-            ExprKind::Call(callee, args) => self.call(e, callee, args),
+            ExprKind::Call(callee, args) => self.call(e, callee, args, ctx),
             ExprKind::Cast {
                 kind,
                 expr,
@@ -797,8 +835,40 @@ impl Checker<'_> {
         let top = matches!(s.kind, StmtKind::Expr(_) | StmtKind::Decl(_));
         s.for_each_expr(|e| self.nested_calls(e, top));
         match &s.kind {
-            StmtKind::Compound(ss) => ss.iter().for_each(|c| self.stmt(c)),
-            StmtKind::Decl(ds) => ds.iter().for_each(|d| self.decl(d)),
+            StmtKind::Compound(ss) => {
+                let one_variable =
+                    |s: &Stmt| matches!(&s.kind, StmtKind::Decl(ds) if ds.len() == 1);
+                for (i, c) in ss.iter().enumerate() {
+                    // Scylla reads `T x...; memset(x, ...)` as one array
+                    // initialization: the declared initializer is dropped
+                    // and the value fills elements, not bytes
+                    // (ClangToAst.ml `translate_vardecl_with_memset`).
+                    if i > 0
+                        && one_variable(&ss[i - 1])
+                        && matches!(&c.kind, StmtKind::Expr(e) if is_call_to(e, &["memset"]))
+                    {
+                        self.err(
+                            "R-MEMSET",
+                            &c.loc,
+                            "`memset` directly after a declaration (Scylla takes the pair as \
+                             the variable's initialization and drops its initializer)",
+                        );
+                    }
+                    self.allocation_place = one_variable(c) && i + 1 < ss.len();
+                    self.stmt(c);
+                    self.allocation_place = false;
+                }
+            }
+            StmtKind::Decl(ds) => {
+                // Read once: the flag is for this declaration, not for
+                // anything nested in its initializer.
+                let place = std::mem::take(&mut self.allocation_place);
+                for d in ds {
+                    self.allocation_place = place;
+                    self.decl(d);
+                    self.allocation_place = false;
+                }
+            }
             StmtKind::Expr(e) => self.expr(e, Ctx::Stmt),
             StmtKind::If { cond, then, els } => {
                 self.expr(cond, Ctx::Value);
@@ -1010,6 +1080,7 @@ pub fn effects_irregular(p: &Program, e: &Expr, stmt: bool) -> bool {
     let mut c = Checker {
         p,
         diags: Vec::new(),
+        allocation_place: false,
         user_typedefs: BTreeSet::new(),
         typedefd_tags: BTreeSet::new(),
     };
@@ -1024,6 +1095,7 @@ pub fn init_irregular(p: &Program, e: &Expr) -> bool {
     let mut c = Checker {
         p,
         diags: Vec::new(),
+        allocation_place: false,
         user_typedefs: BTreeSet::new(),
         typedefd_tags: BTreeSet::new(),
     };
@@ -1072,6 +1144,7 @@ pub fn check(p: &Program) -> Vec<Diagnostic> {
     let mut c = Checker {
         p,
         diags: Vec::new(),
+        allocation_place: false,
         user_typedefs: BTreeSet::new(),
         typedefd_tags: BTreeSet::new(),
     };
@@ -1086,6 +1159,16 @@ pub fn check(p: &Program) -> Vec<Diagnostic> {
     c.type_decls();
     c.globals();
     for f in p.defined_functions() {
+        if SCYLLA_NAMES.contains(&f.name.as_str()) {
+            c.err(
+                "R-EXTERN-FN",
+                &f.loc,
+                format!(
+                    "the project defines `{}`, a name Scylla translates as the C library's",
+                    f.name
+                ),
+            );
+        }
         if f.variadic {
             c.err(
                 "R-VARIADIC",

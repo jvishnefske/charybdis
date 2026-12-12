@@ -279,7 +279,10 @@ pub fn thread_state(p: &mut Program) -> BTreeSet<String> {
     // root runs. That is the lifetime of a global only if the root runs
     // once per run of the program. Any other function may be called again,
     // and its globals must still hold what the last call left in them.
-    if !ENTRY_POINTS.contains(&root.as_str()) {
+    // `_main` is that entry only by convention, for a program that has no
+    // `main` (declared or defined) to call it twice.
+    let runs_once = root == "main" || (root == "_main" && p.function("main").is_none());
+    if !runs_once {
         return none;
     }
 
@@ -678,6 +681,22 @@ mod tests {
             p.functions[0].name = entry.to_string();
             assert_eq!(thread_state(&mut p).len(), 1, "{entry}");
         }
+    }
+
+    #[test]
+    fn underscore_main_is_an_entry_only_without_a_main() {
+        // `_main` cut out of a program whose `main` calls it twice: the
+        // declaration of `main` that the slice keeps says it is no entry.
+        let mut p = Program::default();
+        p.globals.push(global("counter", Some(5)));
+        p.functions
+            .push(func("_main", vec![inc("counter"), ret(gref("counter"))]));
+        let mut main = func("main", vec![]);
+        main.body = None;
+        p.functions.push(main);
+        let before = p.clone();
+        assert!(thread_state(&mut p).is_empty());
+        assert_eq!(p, before);
     }
 
     #[test]

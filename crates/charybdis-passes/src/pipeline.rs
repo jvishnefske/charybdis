@@ -22,6 +22,19 @@ pub struct Report {
     pub remaining: Vec<Diagnostic>,
 }
 
+/// The typedef names `t` mentions, at any depth.
+fn named_types(t: &QType, out: &mut Vec<String>) {
+    match &t.ty {
+        Type::Named(n) => out.push(n.clone()),
+        Type::Pointer(x) | Type::Array(x, _) => named_types(x, out),
+        Type::Func { ret, params, .. } => {
+            named_types(ret, out);
+            params.iter().for_each(|x| named_types(x, out));
+        }
+        _ => {}
+    }
+}
+
 /// WP-1 dead symbol elimination and internalization.
 ///
 /// With a `main`, the program is closed: whatever `main` cannot reach is
@@ -30,7 +43,20 @@ pub struct Report {
 /// symbols are removed. System headers whose functions are no longer
 /// called are dropped from the include list.
 pub fn dce(p: &mut Program) -> Vec<String> {
-    let closed = p.function("main").is_some_and(|f| f.body.is_some());
+    // Closed: `main` is defined and is where every run starts. A program
+    // that calls its own `main` (or a slice whose root does) is treated as
+    // a library, which removes nothing that could be an entry.
+    let calls_main = p.defined_functions().any(|f| {
+        let mut found = false;
+        if let Some(b) = &f.body {
+            b.walk_exprs(&mut |e| {
+                found |=
+                    matches!(&e.kind, ExprKind::Ref { name, kind: RefKind::Func } if name == "main")
+            });
+        }
+        found
+    });
+    let closed = !calls_main && p.function("main").is_some_and(|f| f.body.is_some());
     let mut work: Vec<String> = Vec::new();
     for f in p.defined_functions() {
         if (closed && f.name == "main") || (!closed && f.storage != Storage::Static) {
@@ -84,20 +110,31 @@ pub fn dce(p: &mut Program) -> Vec<String> {
         // the first it cannot translate; `<stdlib.h>` alone is enough. So
         // the functions it does translate are declared here, by their own
         // prototypes, and only the headers that declare types stay.
-        let mut declared = false;
         for f in &mut p.functions {
-            // The `__builtin_` forms need no declaration.
-            if f.system && f.body.is_none() && builtin(f) && !f.name.starts_with("__builtin_") {
+            if f.system && f.body.is_none() && builtin(f) {
                 f.system = false;
                 f.storage = Storage::None;
                 f.inline = false;
-                declared = true;
             }
         }
         p.includes.retain(|i| TYPE_HEADERS.contains(&i.as_str()));
-        // Their prototypes use `size_t`.
-        if declared && !p.includes.iter().any(|i| i == "stddef.h") {
+        // The standard type names the program still mentions (in those
+        // prototypes or anywhere else) need their headers, whichever header
+        // the project got them from.
+        let mut names: Vec<String> = Vec::new();
+        p.clone()
+            .for_each_type_mut(&mut |t| named_types(t, &mut names));
+        let sized = |n: &String| {
+            n.strip_suffix("_t")
+                .map(|s| s.trim_start_matches('u'))
+                .is_some_and(|s| matches!(s, "int8" | "int16" | "int32" | "int64" | "intptr"))
+        };
+        let has = |p: &Program, header: &str| p.includes.iter().any(|i| i == header);
+        if names.iter().any(|n| n == "size_t" || n == "ptrdiff_t") && !has(p, "stddef.h") {
             p.includes.push("stddef.h".into());
+        }
+        if names.iter().any(sized) && !has(p, "stdint.h") && !has(p, "inttypes.h") {
+            p.includes.push("stdint.h".into());
         }
     }
     removed.sort();
@@ -206,6 +243,12 @@ mod tests {
             let mut f = func(name, Storage::Extern, &[]);
             f.body = None;
             f.system = true;
+            if name == "malloc" {
+                f.params.push(Param {
+                    name: "n".into(),
+                    ty: QType::named("size_t"),
+                });
+            }
             p.functions.push(f);
         }
         dce(&mut p);
@@ -216,7 +259,7 @@ mod tests {
         assert!(!malloc.system && malloc.storage == Storage::None);
         let c = print::program(&p);
         assert!(
-            c.contains("void malloc(void);") && c.contains("void free(void);"),
+            c.contains("void malloc(size_t n);") && c.contains("void free(void);"),
             "{c}"
         );
 
@@ -236,6 +279,45 @@ mod tests {
         dce(&mut q);
         assert_eq!(q.includes, ["stdlib.h"]);
         assert!(q.function("malloc").unwrap().system);
+    }
+
+    #[test]
+    fn a_program_that_names_its_own_main_is_not_closed() {
+        // The slice of `wrapper`, which calls `main`: with `main` as the
+        // only root the function the slice is about would be removed.
+        let mut p = Program::default();
+        p.functions.push(func("main", Storage::None, &[]));
+        p.functions.push(func("wrapper", Storage::None, &["main"]));
+        p.functions.push(func("helper", Storage::Static, &[]));
+        let removed = dce(&mut p);
+        assert_eq!(names(&p), ["main", "wrapper"]);
+        assert_eq!(removed, ["helper"]);
+        assert_eq!(p.function("wrapper").unwrap().storage, Storage::None);
+    }
+
+    #[test]
+    fn standard_type_names_keep_their_headers() {
+        // `size_t` came from <stdlib.h>, which goes; the name stays in use.
+        let mut p = Program {
+            includes: vec!["stdlib.h".into()],
+            ..Program::default()
+        };
+        let mut f = func("twice", Storage::None, &[]);
+        f.ret = QType::named("size_t");
+        f.params.push(Param {
+            name: "n".into(),
+            ty: QType::named("uint8_t").ptr_to(),
+        });
+        p.functions.push(f);
+        dce(&mut p);
+        assert_eq!(p.includes, ["stddef.h", "stdint.h"]);
+        // Already there, or nothing standard mentioned: nothing is added.
+        dce(&mut p);
+        assert_eq!(p.includes, ["stddef.h", "stdint.h"]);
+        let mut q = Program::default();
+        q.functions.push(func("f", Storage::None, &[]));
+        dce(&mut q);
+        assert!(q.includes.is_empty());
     }
 
     #[test]

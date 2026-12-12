@@ -7,6 +7,7 @@
 //! mention. The rewrite passes and the checker then judge the slice as a
 //! small library whose one entry is the root.
 
+use crate::state;
 use charybdis_ir::*;
 use std::collections::BTreeSet;
 
@@ -133,8 +134,16 @@ fn prune_types(p: &mut Program) {
 /// define it.
 ///
 /// The root becomes an external function, whatever its storage was, so that
-/// it is the entry of the slice. Nothing else changes: the slice is the
-/// original text of what it keeps.
+/// it is the entry of the slice. What the slice keeps is the original text,
+/// with two exceptions that keep it honest about the program it was cut
+/// from:
+///
+/// - a global that the rest of the program changes is declared `extern`
+///   without its initializer: inside the slice nothing writes it, but it
+///   is not a constant, and its value comes from outside;
+/// - when `_main` is cut out of a program that has a `main`, the
+///   declaration of `main` stays, because `_main` is the entry point only
+///   of a program without one (see `state::thread_state`).
 pub fn slice(p: &Program, root: &str) -> Option<Program> {
     p.function(root).filter(|f| f.body.is_some())?;
     let live = reachable(p, [root.to_string()]);
@@ -144,6 +153,33 @@ pub fn slice(p: &Program, root: &str) -> Option<Program> {
     for f in &mut s.functions {
         if f.name == root {
             f.storage = Storage::None;
+        }
+    }
+
+    // The part of the program that can run: everything when it is a
+    // library, what `main` reaches when it is a program.
+    let has_main = p.function("main").is_some_and(|f| f.body.is_some());
+    let mut world = p.clone();
+    if has_main {
+        let runs = reachable(p, ["main".to_string()]);
+        world.functions.retain(|f| runs.contains(&f.name));
+    }
+    let changed_anywhere = state::mutable_globals(&world);
+    let changed_inside = state::mutable_globals(&s);
+    for g in &mut s.globals {
+        let name = &g.var.name;
+        if !g.system && changed_anywhere.contains(name) && !changed_inside.contains(name) {
+            g.var.init = None;
+            g.var.storage = Storage::Extern;
+            g.defined = false;
+        }
+    }
+    if root == "_main" && has_main {
+        if let Some(main) = p.function("main") {
+            s.functions.push(Function {
+                body: None,
+                ..main.clone()
+            });
         }
     }
     prune_types(&mut s);
@@ -360,6 +396,86 @@ mod tests {
         assert_eq!(globals, ["table", "seed"]);
         assert!(types.contains(&"typedef word".to_string()));
         assert!(!types.contains(&"struct lonely".to_string()));
+    }
+
+    #[test]
+    fn a_global_changed_outside_the_slice_is_not_its_constant() {
+        let zero = || Some(Expr::int(0, QType::int(), l()));
+        let write = |g: &str| {
+            Stmt::new(
+                StmtKind::Expr(Expr::new(
+                    ExprKind::Unary(UnOp::PostInc, Box::new(reference(g, RefKind::Global))),
+                    QType::int(),
+                    l(),
+                )),
+                l(),
+            )
+        };
+        let read = |g: &str| Stmt::new(StmtKind::Return(Some(reference(g, RefKind::Global))), l());
+        let p = Program {
+            globals: vec![global("counter", zero()), global("fixed", zero())],
+            functions: vec![
+                func("main", Storage::None, Some(vec![call("bump"), call("get")])),
+                func("bump", Storage::None, Some(vec![write("counter")])),
+                func(
+                    "get",
+                    Storage::None,
+                    Some(vec![read("counter"), read("fixed")]),
+                ),
+                func("dead", Storage::None, Some(vec![write("fixed")])),
+            ],
+            ..Program::default()
+        };
+        // `get` only reads, but `bump` runs too: `counter` comes from
+        // outside the slice. Nothing that `main` reaches writes `fixed`.
+        let s = slice(&p, "get").unwrap();
+        let counter = s.global("counter").unwrap();
+        assert!(!counter.defined && counter.var.init.is_none());
+        assert_eq!(counter.var.storage, Storage::Extern);
+        let fixed = s.global("fixed").unwrap();
+        assert!(fixed.defined && fixed.var.init.is_some());
+        // The slice that holds the writer keeps the definition (and the
+        // checker reports the write).
+        assert!(
+            slice(&p, "bump")
+                .unwrap()
+                .global("counter")
+                .unwrap()
+                .defined
+        );
+        // In a library every function can run, `dead` included.
+        let mut library = p.clone();
+        library.functions.retain(|f| f.name != "main");
+        assert!(
+            !slice(&library, "get")
+                .unwrap()
+                .global("fixed")
+                .unwrap()
+                .defined
+        );
+    }
+
+    #[test]
+    fn cutting_out_underscore_main_keeps_the_declaration_of_main() {
+        let p = Program {
+            functions: vec![
+                func(
+                    "main",
+                    Storage::None,
+                    Some(vec![call("_main"), call("_main")]),
+                ),
+                func("_main", Storage::None, Some(vec![])),
+            ],
+            ..Program::default()
+        };
+        let s = slice(&p, "_main").unwrap();
+        let (functions, _, _) = names(&s);
+        assert_eq!(functions, ["_main", "main"]);
+        assert!(s.function("main").unwrap().body.is_none());
+        // Without a `main` in the program there is nothing to declare.
+        let mut alone = p.clone();
+        alone.functions.remove(0);
+        assert_eq!(names(&slice(&alone, "_main").unwrap()).0, ["_main"]);
     }
 
     #[test]

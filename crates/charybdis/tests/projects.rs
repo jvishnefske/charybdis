@@ -854,6 +854,74 @@ fn report_and_entry_agree_on_what_can_be_translated() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
+/// RPT-1: a slice must not say more than the program it was cut from. Three
+/// programs whose slices once looked translatable and were not (found by
+/// review): a reader of a global that another function writes, a function
+/// that calls `main`, and `_main` in a program whose `main` calls it twice.
+#[test]
+fn a_slice_does_not_forget_the_rest_of_the_program() {
+    let work = common::scratch("slice-soundness");
+    let blocked = |name: &str, source: &str, function: &str, rule: &str| {
+        let dir = work.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.c"), source).unwrap();
+        let d = dir.to_str().unwrap();
+        let (code, text, err) = cli(&["report", d]);
+        assert_eq!(code, 0, "{err}");
+        let ready = text.split("Translatable today").nth(1).unwrap_or("");
+        assert!(
+            !ready.lines().any(|l| l.trim_start().starts_with(function)),
+            "{name}: `{function}` is listed as translatable:\n{text}"
+        );
+        let out = dir.join("out");
+        let (code, said, _) = cli(&[
+            "regularize",
+            d,
+            "--entry",
+            function,
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 1, "{name}: {said}");
+        assert!(said.contains(&format!("[{rule}]")), "{name}: {said}");
+        assert!(!out.exists(), "{name}: something was written");
+    };
+    // `get` returns 11 in the program; with `counter` and `limits` as
+    // constants of its slice it would return 2.
+    blocked(
+        "outside-writes",
+        "#include <stdint.h>\n\
+         static uint32_t counter = 0u;\n\
+         static uint32_t limits[2] = { 1u, 2u };\n\
+         void bump(void) { counter = counter + 1u; limits[1] = 9u; }\n\
+         uint32_t get(void) { return counter + limits[1]; }\n\
+         int main(void) { bump(); bump(); return (int)get() - 11; }\n",
+        "get",
+        "R-EXTERN-GLOBAL",
+    );
+    // With `main` as the only root, `wrapper` itself was removed from its
+    // own slice and its findings with it.
+    blocked(
+        "calls-main",
+        "#include <stdint.h>\n\
+         int main(void) { return 0; }\n\
+         int wrapper(const uint8_t *s) { if (s == 0) { return 1; } return main() + (int)s[0]; }\n",
+        "wrapper",
+        "R-NULL",
+    );
+    // `main` calls `_main` twice and expects 2 the second time.
+    blocked(
+        "underscore-main",
+        "#include <stdint.h>\n\
+         static uint32_t calls = 0u;\n\
+         int _main(void) { calls = calls + 1u; return (int)calls; }\n\
+         int main(void) { _main(); return _main() - 2; }\n",
+        "_main",
+        "R-GLOBAL-MUT",
+    );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 /// RW-8: the globals of a library function outlive each call. The state
 /// pass once made them a local of the function, so that `next()` returned
 /// 1 on every call, and reported the result as regular. A library keeps

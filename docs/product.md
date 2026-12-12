@@ -15,7 +15,7 @@ commit that last changed this file, with Scylla `416af8c` and rustc 1.96.1.
 - **Real projects survive the front end and every rewrite, and still end
   far outside the subset.** Unmodified bzip2 and zlib are linked, rewritten
   and written back as C that behaves exactly like the original build; CI
-  checks it. But 1,867 findings remain on bzip2 and 1,878 on zlib, and the
+  checks it. But 1,867 findings remain on bzip2 and 1,897 on zlib, and the
   largest groups (null pointers, pointer casts, pointer comparisons, libc
   calls, unions) are things Scylla's memory model cannot express, not
   shapes a rewrite can fix. Lua does not get through the front end yet.
@@ -72,7 +72,7 @@ callbacks is outside what Scylla can express (see "Scylla's limits").
    output.
 3. **Know Scylla's real input language, defects included.** The checker is
    an executable definition of the subset, validated against the real tool.
-   It found eleven Scylla defects; six of the samples behind them produce
+   It found fourteen Scylla defects; nine of the samples behind them produce
    Rust that runs and gives a different answer (`docs/scylla-subset.md`).
 4. **Say exactly what stops the rest**, per construct, with a location.
 
@@ -97,7 +97,7 @@ flake inputs and `cargo test --test projects` repeats the measurement):
 | Project | Units | Findings before | After rewriting | Merged C behaves like the original | Rewritten C behaves like the original |
 |---|---|---|---|---|---|
 | bzip2 1.0.8 | 8 | 2,103 | 1,867 | yes, 8 scenarios | yes |
-| zlib 1.3.2 | 15 | 2,546 | 1,878 | yes, 8 scenarios | yes |
+| zlib 1.3.2 | 15 | 2,565 | 1,897 | yes, 8 scenarios | yes |
 | Lua 5.4.7 (`--exclude luac.c`) | 33 | 8,183 | 5,371 | does not compile | does not compile |
 
 Reading and checking takes 2 s for bzip2 and 3 s for zlib and Lua.
@@ -106,7 +106,7 @@ What is left on bzip2 after rewriting, by rule: R-PTRCAST 232,
 R-ASSIGN-LVALUE 228, R-GLOBAL-MUT 187, R-STRING 186, R-NULL 186,
 R-EXTERN-FN 179, R-PTR-CMP 150, R-GOTO 130, R-EXTERN-GLOBAL 125,
 R-VARIADIC 106, and 158 in smaller groups. On zlib: R-UNION 640,
-R-NULL 252, R-PTRCAST 171, R-PTR-CMP 157, R-ASSIGN-LVALUE 146, and 512 in
+R-NULL 252, R-PTRCAST 172, R-PTR-CMP 157, R-ASSIGN-LVALUE 146, and 530 in
 smaller groups. Roughly half (casts, null, pointer comparison, libc
 functions and globals, function pointers, unions) are limits of the target,
 not of the rewriting.
@@ -249,7 +249,7 @@ Measured on this machine (20 threads):
 
 | Step | Time |
 |---|---|
-| Clean build and all 104 tests (`cargo test --workspace`) | 47 s |
+| Clean build and all 110 tests (`cargo test --workspace`) | 47 s |
 | Coverage gate (`./scripts/coverage.sh`) | 33 s |
 | `nix flake check` | 88 s |
 | CI, five jobs, wall clock | under 2 min |
@@ -290,6 +290,11 @@ What is not:
   may only live in `main`), with a test that calls the function three
   times, but the lesson stands for every pass: libraries need drivers that
   call them more than once.
+- **Passing tests were not enough three times.** Independent review of the
+  feature-macro handling, of the heap rules and of the slices each found
+  ways to get silently different behaviour that no test covered; every
+  counterexample is a test or a sample now. Soundness-critical changes
+  here need a second reader, and an adversarial one.
 - The `ledger` command is not exercised as a command by any test (the
   tests call the library underneath it).
 
@@ -360,7 +365,11 @@ records.
    and `exit` is refused (Scylla refuses it when it is declared by
    prototype, and its source turns it into a panic). Each shape has a
    sample run through real Scylla, and `corpus/programs/heap.c`, which uses
-   all five functions, reaches equivalent Rust.
+   all five functions, reaches equivalent Rust. A review of the first
+   version found it too lenient in five ways, three of which real Scylla
+   then confirmed as miscompiles (a floating count, the fortified
+   builtins, a `memset` right after a declaration); the rules now accept
+   only the shapes that were measured.
 4. **The benchmark: bzip2's compression side from unmodified 1.0.8.**
    Scylla's authors got those five files through by hand-editing a fork.
    Target: `BZ2_hbMakeCodeLengths`, `BZ2_blockSort` and
