@@ -677,6 +677,56 @@ fn units_that_see_a_libc_function_differently_are_reported() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// RW-8: the globals of a library function outlive each call. The state
+/// pass once made them a local of the function, so that `next()` returned
+/// 1 on every call, and reported the result as regular. A library keeps
+/// its globals; the checker says why it is not regular.
+#[test]
+fn a_library_function_called_again_remembers_its_globals() {
+    let work = common::scratch("library-state");
+    let dir = work.join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lib.c"),
+        "static int calls;\n\
+         int next(void) {\n\
+         \x20 static int step = 2;\n\
+         \x20 calls = calls + 1;\n\
+         \x20 step = step + calls;\n\
+         \x20 return step;\n\
+         }\n",
+    )
+    .unwrap();
+    let driver = work.join("driver.c");
+    std::fs::write(
+        &driver,
+        "#include <stdio.h>\nint next(void);\n\
+         int main(void) { int a = next(); int b = next(); int c = next();\n\
+         \x20 printf(\"%d %d %d\\n\", a, b, c); return c; }\n",
+    )
+    .unwrap();
+    let d = dir.to_str().unwrap();
+
+    let out = work.join("out");
+    let (code, report, err) = cli(&["regularize", d, "-o", out.to_str().unwrap()]);
+    assert_eq!(code, 1, "{report}{err}");
+    assert!(report.contains("[R-GLOBAL-MUT]"), "{report}");
+    assert!(!out.exists(), "nothing is written while findings remain");
+
+    let (code, _, err) = cli(&["regularize", d, "-o", out.to_str().unwrap(), "--partial"]);
+    assert_eq!(code, 1, "{err}");
+    let original = build(
+        &work,
+        &[(&[dir.join("lib.c"), driver.clone()], &[])],
+        "original",
+    );
+    let rewritten = build(&work, &[(&[out.join("p.c"), driver], &[])], "rewritten");
+    let expected = behaviour(&original, &[], b"");
+    assert_eq!(expected, Some((b"3 5 8\n".to_vec(), Some(8))));
+    assert_eq!(behaviour(&rewritten, &[], b""), expected);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 /// System headers stay outside the project: nothing in them is checked and
 /// none of their definitions is copied into the output.
 #[test]

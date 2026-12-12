@@ -43,10 +43,12 @@ pub fn module_name(name: &str) -> String {
 /// The program's entry point: `main`, or `_main` (the convention of
 /// Scylla's unit tests). Returns the name and whether it returns a value.
 pub fn entry(p: &Program) -> Option<(&'static str, bool)> {
-    ["main", "_main"].into_iter().find_map(|n| {
-        let f = p.function(n)?;
-        (f.body.is_some() && f.params.is_empty()).then_some((n, f.ret.ty != Type::Void))
-    })
+    charybdis_passes::state::ENTRY_POINTS
+        .into_iter()
+        .find_map(|n| {
+            let f = p.function(n)?;
+            (f.body.is_some() && f.params.is_empty()).then_some((n, f.ret.ty != Type::Void))
+        })
 }
 
 /// `main.rs` of the crate that hosts Scylla's output.

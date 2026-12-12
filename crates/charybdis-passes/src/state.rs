@@ -11,17 +11,25 @@
 //! 4. adds a `cb_state *cb_st` parameter to every function that reaches one
 //!    of them through the call graph, and passes it at every call;
 //! 5. creates the struct, with the globals' initial values, in the single
-//!    function at the top of those call chains (normally `main`).
+//!    function at the top of those call chains, which must be the program's
+//!    entry point ([`ENTRY_POINTS`]).
 //!
 //! Globals that are only read stay globals. The pass gives up (and the
 //! checker then reports the globals) when the state would have to be shared
-//! by several entry points or when one of the affected functions is used as
-//! a function pointer.
+//! by several entry points, when the top of the call chains is a function
+//! that may run more than once (a library function: its globals outlive
+//! each call, a local would not), or when one of the affected functions is
+//! used as a function pointer.
 
 use crate::check::root_global;
 use crate::util::{ordinary_names, rewrite_stmts};
 use charybdis_ir::*;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Functions that run once per run of the program: `main`, and `_main`,
+/// the entry convention of Scylla's unit tests (a `main` that only calls
+/// it is supplied when the program is built).
+pub const ENTRY_POINTS: [&str; 2] = ["main", "_main"];
 
 /// Name of the state typedef.
 pub const STATE_TYPE: &str = "cb_state";
@@ -267,6 +275,13 @@ pub fn thread_state(p: &mut Program) -> BTreeSet<String> {
         return none;
     }
     let root = roots[0].clone();
+    // The state becomes a local of the root, created afresh each time the
+    // root runs. That is the lifetime of a global only if the root runs
+    // once per run of the program. Any other function may be called again,
+    // and its globals must still hold what the last call left in them.
+    if !ENTRY_POINTS.contains(&root.as_str()) {
+        return none;
+    }
 
     // Arrays do not go into the struct: Scylla cannot write to an array
     // that is a struct field (KaRaMeL marks the field mutable, not the
@@ -642,6 +657,27 @@ mod tests {
         );
         assert!(c.contains("static int limit = 9;"), "{c}");
         assert!(!c.contains("static int counter"), "{c}");
+    }
+
+    #[test]
+    fn a_function_that_can_be_called_again_keeps_its_globals() {
+        // A library: `bump` is the only function that needs the state, but
+        // nothing says it runs once. As a local of `bump` the counter would
+        // start again at 5 on every call.
+        let mut p = Program::default();
+        p.globals.push(global("counter", Some(5)));
+        p.functions
+            .push(func("bump", vec![inc("counter"), ret(gref("counter"))]));
+        let before = p.clone();
+        assert!(thread_state(&mut p).is_empty());
+        assert_eq!(p, before);
+
+        // The same function as the program's entry: the state is its local.
+        for entry in ENTRY_POINTS {
+            let mut p = before.clone();
+            p.functions[0].name = entry.to_string();
+            assert_eq!(thread_state(&mut p).len(), 1, "{entry}");
+        }
     }
 
     #[test]
