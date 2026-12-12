@@ -252,7 +252,7 @@ Measured on this machine (20 threads):
 | Clean build and all 110 tests (`cargo test --workspace`) | 47 s |
 | Coverage gate (`./scripts/coverage.sh`) | 33 s |
 | `nix flake check` | 88 s |
-| CI, five jobs, wall clock | under 2 min |
+| CI, five jobs, wall clock | about 2.5 min |
 | End-to-end ledger with Scylla (`./scripts/ledger.sh`, 233 programs) | 17 to 31 s |
 | Checker against real Scylla (`./scripts/validate-subset.sh`) | 24 s |
 

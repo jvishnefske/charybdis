@@ -30,7 +30,10 @@ column.
 | c-testsuite `single-exec` | 220 | 198 | 136 | 134 | `./scripts/ledger.sh` |
 | the same 220 through Scylla alone | 220 | | | 77, and 1 wrong | `./scripts/scylla-alone.sh` |
 
-No program is miscompiled by a rewrite; the ledger cannot record one.
+No corpus program is miscompiled by a rewrite; the ledger cannot record
+one. That is a statement about the corpus: one miscompile it did not
+exercise (a library function's globals) was found and fixed, see
+[docs/product.md](docs/product.md#dx).
 
 Real projects, unmodified upstream sources (`cargo test --test projects`):
 
