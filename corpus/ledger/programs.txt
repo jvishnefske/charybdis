@@ -1,8 +1,9 @@
 # charybdis differential ledger for programs
 # name c-stage blocker rust-stage   (see crates/charybdis/src/ledger.rs)
-# 5 programs: 5 behaviour-preserved, 4 regular, 4 accepted by Scylla, 4 Rust-equivalent
+# 6 programs: 6 behaviour-preserved, 5 regular, 5 accepted by Scylla, 5 Rust-equivalent
 checksum regular - ok
 counter regular - ok
 effects regular - ok
+heap regular - ok
 shapes regular - ok
 unions equiv R-UNION -

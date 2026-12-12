@@ -6,7 +6,6 @@ bzip2 BZ2_hbCreateDecodeTables regular ok
 bzip2 BZ2_indexIntoF regular ok
 bzip2 bz_config_ok regular ok
 bzip2 containsDubiousChars regular ok
-bzip2 default_bzalloc regular scylla-reject
 bzip2 fallbackSimpleSort regular ok
 bzip2 init_RL regular ok
 bzip2 isempty_RL regular ok
@@ -25,5 +24,4 @@ zlib get_crc_table regular ok
 zlib gz_intmax regular ok
 zlib syncsearch regular ok
 zlib tr_static_init regular ok
-zlib zcalloc rewritable scylla-reject
-zlib zcfree rewritable scylla-reject
+zlib zcfree rewritable ok

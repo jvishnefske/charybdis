@@ -111,6 +111,7 @@ licence.
 | CHK-1 | Every accept sample and each of Scylla's own unit tests is regular. | `tests/subset.rs::accept_samples_are_regular`, `scylla_unit_tests_pass_through_the_checker` |
 | CHK-2 | Every reject sample reports its rule at a location in the sample. Five checker rules have no sample yet: R-ARRAY-UNSIZED, R-CAST, R-COMPOUND-LIT, R-EXTERN-GLOBAL, R-FNPTR. | `tests/subset.rs::reject_samples_report_their_rule_with_a_location` |
 | CHK-3 | The checker agrees with real Scylla: every accept sample is translated to Rust that returns 0, and the samples behind the soundness rules are still miscompiled by the pinned Scylla. | `scripts/validate-subset.sh` (needs Scylla), recorded in `corpus/subset/scylla-outcomes.txt` and enforced by `tests/subset.rs::recorded_scylla_outcomes_match_the_samples` |
+| CHK-4 | Calls to `malloc`, `calloc`, `free`, `memcpy` and `memset` are regular in exactly the shapes real Scylla translates correctly, and in no other (R-ALLOC, R-MEMFN, R-MEMSET); `exit` is not regular. | accept samples `heap_allocation`, `heap_copy_and_clear`; reject samples `malloc_assigned`, `malloc_in_bytes`, `malloc_of_structs`, `memcpy_in_bytes`, `memset_nonzero`, `exit_call`, all recorded by `scripts/validate-subset.sh`; ledger `heap` (all five functions, equivalent as Rust) |
 
 ### Rewrite passes (`charybdis-passes`)
 
@@ -137,7 +138,7 @@ the original and the rewritten program and compares stdout and exit code.
 
 | Id | Requirement | Test |
 |---|---|---|
-| WP-1 | With a `main`, everything `main` cannot reach is removed and the rest becomes `static`; without one, external functions are entry points. System headers whose functions are no longer called are dropped. | `pipeline::tests::closed_program_keeps_only_what_main_reaches_and_internalizes_it`, `library_keeps_every_external_function`, `includes_stay_while_a_library_function_is_still_called` |
+| WP-1 | With a `main`, everything `main` cannot reach is removed and the rest becomes `static`; without one, external functions are entry points. System headers whose functions are no longer called are dropped. When the functions Scylla translates itself (`malloc`, `calloc`, `free`, `memcpy`, `memset`) are all the program still takes from the C library, they are declared by their own prototypes and no libc header is included: Scylla stops at `<stdlib.h>`. | `pipeline::tests::closed_program_keeps_only_what_main_reaches_and_internalizes_it`, `library_keeps_every_external_function`, `includes_stay_while_a_library_function_is_still_called`, `functions_scylla_translates_itself_are_declared_not_included`; ledger `heap` |
 | WP-2 | Mutable global state is found over the whole program and threaded along the call graph (same pass as RW-8). | `state::tests::written_globals_move_into_state_threaded_from_the_root` |
 
 ### Differential ledger (`charybdis::ledger`)

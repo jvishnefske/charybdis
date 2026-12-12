@@ -13,8 +13,10 @@ use std::collections::BTreeSet;
 /// once in C and once in Rust).
 pub const RT_HEADER: &str = "charybdis_rt.h";
 
-/// libc calls Scylla translates itself (ClangToAst.ml `is_memcpy` ...).
-const SPECIAL: &[&str] = &[
+/// libc calls Scylla translates itself (ClangToAst.ml `is_memcpy` ...),
+/// each in the shapes R-ALLOC and R-MEMFN describe. `exit` is not among
+/// them: Scylla turns it into a panic, which is another exit code.
+pub const SPECIAL: &[&str] = &[
     "memcpy",
     "__builtin___memcpy_chk",
     "memset",
@@ -22,8 +24,32 @@ const SPECIAL: &[&str] = &[
     "malloc",
     "calloc",
     "free",
-    "exit",
 ];
+
+const ALLOCATORS: &[&str] = &["malloc", "calloc"];
+
+/// `e` without the pointer conversions around it: the implicit ones to and
+/// from `void *` that calling an allocator or a memory function implies,
+/// and an explicit `(T *)` on the result of `malloc`.
+fn through_pointer_casts(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Cast {
+            kind: CastKind::PtrBitCast | CastKind::NoOp,
+            expr,
+            ..
+        } => through_pointer_casts(expr),
+        _ => e,
+    }
+}
+
+/// The type a `sizeof` measures.
+fn sizeof_operand(e: &Expr) -> Option<&QType> {
+    match &e.strip_implicit().kind {
+        ExprKind::SizeofType(t) => Some(t),
+        ExprKind::SizeofExpr(x) => Some(&x.ty),
+        _ => None,
+    }
+}
 
 const STDINT: &[&str] = &[
     "size_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t",
@@ -212,11 +238,13 @@ impl Checker<'_> {
             args.iter().for_each(|a| self.expr(a, Ctx::Value));
             return;
         };
-        let special = SPECIAL.contains(&name.as_str());
+        let defined = self.p.function(name).is_some_and(|f| f.body.is_some());
+        if !defined && SPECIAL.contains(&name.as_str()) {
+            return self.memory_call(e, name, args);
+        }
         match self.p.function(name) {
             Some(f) if f.body.is_some() => {}
             Some(f) if f.loc.file.ends_with(RT_HEADER) => {}
-            _ if special => {}
             Some(f) if f.variadic => self.err(
                 "R-VARIADIC",
                 &e.loc,
@@ -229,19 +257,148 @@ impl Checker<'_> {
             ),
         }
         for a in args {
-            // `n * sizeof(T)` in memcpy/memset/malloc is matched syntactically
-            // by Scylla, whatever T is.
-            if special {
-                let mut skip = false;
-                a.walk(&mut |x| {
-                    skip |= matches!(x.kind, ExprKind::SizeofType(_) | ExprKind::SizeofExpr(_))
-                });
-                if skip {
-                    continue;
-                }
-            }
             self.expr(a, Ctx::Value);
         }
+    }
+
+    /// The element type of a buffer argument, without qualifiers.
+    fn element(&self, e: &Expr) -> Option<Type> {
+        match self.p.resolve(&through_pointer_casts(e).ty).ty {
+            Type::Pointer(t) | Type::Array(t, _) => Some(self.p.resolve(&t).ty),
+            _ => None,
+        }
+    }
+
+    /// True when `len` is `count * sizeof(T)` for the element type `T`;
+    /// `count` is then checked as an ordinary expression.
+    fn counted_length(&mut self, len: &Expr, elem: &Option<Type>) -> bool {
+        let ExprKind::Binary(BinOp::Mul, count, size) = &len.strip_implicit().kind else {
+            return false;
+        };
+        let measured = sizeof_operand(size).map(|t| self.p.resolve(t).ty);
+        if elem.is_none() || measured != *elem {
+            return false;
+        }
+        self.expr(count, Ctx::Value);
+        true
+    }
+
+    /// R-ALLOC, R-MEMFN, R-MEMSET: a call to one of the functions Scylla
+    /// translates itself, anywhere but in the initializer of a declaration
+    /// (see [`Checker::allocation`]).
+    fn memory_call(&mut self, e: &Expr, name: &str, args: &[Expr]) {
+        if ALLOCATORS.contains(&name) {
+            self.err(
+                "R-ALLOC",
+                &e.loc,
+                format!("`{name}` is only the initializer of a pointer declaration"),
+            );
+            args.iter().for_each(|a| self.expr(a, Ctx::Value));
+            return;
+        }
+        // The conversion of a buffer to `void *` is part of the call.
+        let buffers = if name.contains("memcpy") { 2 } else { 1 };
+        for a in args.iter().take(buffers) {
+            self.expr(through_pointer_casts(a), Ctx::Value);
+        }
+        if name == "free" {
+            return;
+        }
+        let elem = args.first().and_then(|d| self.element(d));
+        if name.contains("memcpy") && args.get(1).and_then(|s| self.element(s)) != elem {
+            self.err(
+                "R-MEMFN",
+                &e.loc,
+                "`memcpy` between buffers of different element types",
+            );
+        }
+        if name.contains("memset") {
+            // Scylla fills elements with the value; C fills bytes with it.
+            // They agree for 0 and for one-byte elements.
+            let value = args.get(1).map(|v| &v.strip_implicit().kind);
+            let bytes = elem
+                .as_ref()
+                .and_then(|t| self.p.int_info(&QType::new(t.clone())))
+                .is_some_and(|(bits, _)| bits == 8);
+            if !bytes && !matches!(value, Some(ExprKind::IntLit(0))) {
+                self.err(
+                    "R-MEMSET",
+                    &e.loc,
+                    "`memset` with a value other than 0 on elements wider than a byte \
+                     (Scylla sets each element, C each byte)",
+                );
+            }
+            if let Some(v) = args.get(1) {
+                self.expr(v, Ctx::Value);
+            }
+        }
+        match args.get(2) {
+            Some(len) if self.counted_length(len, &elem) => {}
+            _ => self.err(
+                "R-MEMFN",
+                &e.loc,
+                "the length is not `count * sizeof(T)` for the element type `T`",
+            ),
+        }
+    }
+
+    /// R-ALLOC: `T *x = malloc(n * sizeof(T))`, `malloc(sizeof(T))` and
+    /// `T *x = calloc(n, sizeof(T))` for an integer type `T`, optionally
+    /// with a cast to `T *`. Returns false when `init` is not a call to an
+    /// allocator at all.
+    fn allocation(&mut self, d: &VarDecl, init: &Expr) -> bool {
+        let call = through_pointer_casts(init);
+        if !is_call_to(call, ALLOCATORS) {
+            return false;
+        }
+        let ExprKind::Call(callee, args) = &call.kind else {
+            return false;
+        };
+        let calloc = is_call_to(call, &["calloc"]);
+        let defined = matches!(&callee.strip_implicit().kind,
+            ExprKind::Ref { name, .. } if self.p.function(name).is_some_and(|f| f.body.is_some()));
+        if defined {
+            // The project's own function of that name: an ordinary call.
+            return false;
+        }
+        let elem = match self.p.resolve(&d.ty).ty {
+            Type::Pointer(t) => Some(self.p.resolve(&t).ty),
+            _ => None,
+        };
+        let integer = matches!(elem, Some(Type::Int { .. }));
+        let sized =
+            |c: &mut Self, size: &Expr| sizeof_operand(size).map(|t| c.p.resolve(t).ty) == elem;
+        let shape = match (calloc, args.as_slice()) {
+            (true, [count, size]) if sized(self, size) => {
+                self.expr(count, Ctx::Value);
+                true
+            }
+            (false, [size]) if sized(self, size) => true,
+            (false, [size]) => match &size.strip_implicit().kind {
+                ExprKind::Binary(BinOp::Mul, a, b) if sized(self, b) => {
+                    self.expr(a, Ctx::Value);
+                    true
+                }
+                ExprKind::Binary(BinOp::Mul, a, b) if sized(self, a) => {
+                    self.expr(b, Ctx::Value);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !integer || !shape {
+            self.err(
+                "R-ALLOC",
+                &init.loc,
+                format!(
+                    "allocation of `{}` is not `T *x = malloc(n * sizeof(T))` or \
+                     `calloc(n, sizeof(T))` for an integer type `T`",
+                    d.name
+                ),
+            );
+        }
+        true
     }
 
     fn unary(&mut self, e: &Expr, op: UnOp, x: &Expr, ctx: Ctx) {
@@ -617,6 +774,7 @@ impl Checker<'_> {
         }
         self.ty(&d.ty, &d.loc, false);
         match &d.init {
+            Some(i) if self.allocation(d, i) => {}
             Some(i) => self.init(i),
             None => {
                 // A struct, or an array (of arrays) of structs.

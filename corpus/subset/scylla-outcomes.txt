@@ -63,6 +63,14 @@ reject R-ASSIGN-LVALUE two_dimensional scylla-reject
 reject R-SIZEOF sizeof_double scylla-reject
 reject R-UNINIT-AGG uninitialized_struct_array rustc-reject
 reject R-MAIN-RETURN main_without_return rustc-reject
+accept - heap_allocation ok
+accept - heap_copy_and_clear ok
+reject R-ALLOC malloc_assigned scylla-reject
+reject R-ALLOC malloc_in_bytes scylla-reject
+reject R-ALLOC malloc_of_structs scylla-reject
+reject R-MEMFN memcpy_in_bytes scylla-reject
+reject R-MEMSET memset_nonzero wrong:1
+reject R-EXTERN-FN exit_call scylla-reject
 accept - enum ok
 accept - float ok
 accept - forward ok

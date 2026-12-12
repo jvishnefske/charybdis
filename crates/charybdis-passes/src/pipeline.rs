@@ -73,13 +73,32 @@ pub fn dce(p: &mut Program) -> Vec<String> {
             }
         }
     }
-    let externals = p
-        .functions
-        .iter()
-        .any(|f| f.system && f.body.is_none() && !f.loc.file.ends_with(check::RT_HEADER))
-        || p.globals.iter().any(|g| g.system);
+    // What the program still takes from the C library, apart from the
+    // functions Scylla translates itself (`malloc`, `memcpy`, ...).
+    let builtin = |f: &Function| check::SPECIAL.contains(&f.name.as_str());
+    let externals = p.functions.iter().any(|f| {
+        f.system && f.body.is_none() && !f.loc.file.ends_with(check::RT_HEADER) && !builtin(f)
+    }) || p.globals.iter().any(|g| g.system);
     if !externals {
+        // Scylla reads every declaration of an included header and stops at
+        // the first it cannot translate; `<stdlib.h>` alone is enough. So
+        // the functions it does translate are declared here, by their own
+        // prototypes, and only the headers that declare types stay.
+        let mut declared = false;
+        for f in &mut p.functions {
+            // The `__builtin_` forms need no declaration.
+            if f.system && f.body.is_none() && builtin(f) && !f.name.starts_with("__builtin_") {
+                f.system = false;
+                f.storage = Storage::None;
+                f.inline = false;
+                declared = true;
+            }
+        }
         p.includes.retain(|i| TYPE_HEADERS.contains(&i.as_str()));
+        // Their prototypes use `size_t`.
+        if declared && !p.includes.iter().any(|i| i == "stddef.h") {
+            p.includes.push("stddef.h".into());
+        }
     }
     removed.sort();
     removed
@@ -173,6 +192,50 @@ mod tests {
         assert_eq!(p.function("used").unwrap().storage, Storage::Static);
         assert_eq!(p.function("main").unwrap().storage, Storage::None);
         assert_eq!(p.includes, ["stdint.h"]);
+    }
+
+    #[test]
+    fn functions_scylla_translates_itself_are_declared_not_included() {
+        let mut p = Program {
+            includes: vec!["stdlib.h".into(), "string.h".into(), "stdint.h".into()],
+            ..Program::default()
+        };
+        p.functions
+            .push(func("main", Storage::None, &["malloc", "free"]));
+        for name in ["malloc", "free"] {
+            let mut f = func(name, Storage::Extern, &[]);
+            f.body = None;
+            f.system = true;
+            p.functions.push(f);
+        }
+        dce(&mut p);
+        // No libc header is left for Scylla to trip over; the prototypes are
+        // the program's own, and `size_t` has a header.
+        assert_eq!(p.includes, ["stdint.h", "stddef.h"]);
+        let malloc = p.function("malloc").unwrap();
+        assert!(!malloc.system && malloc.storage == Storage::None);
+        let c = print::program(&p);
+        assert!(
+            c.contains("void malloc(void);") && c.contains("void free(void);"),
+            "{c}"
+        );
+
+        // One other libc function and the headers stay as they were.
+        let mut q = Program {
+            includes: vec!["stdlib.h".into()],
+            ..Program::default()
+        };
+        q.functions
+            .push(func("main", Storage::None, &["malloc", "abs"]));
+        for name in ["malloc", "abs"] {
+            let mut f = func(name, Storage::None, &[]);
+            f.body = None;
+            f.system = true;
+            q.functions.push(f);
+        }
+        dce(&mut q);
+        assert_eq!(q.includes, ["stdlib.h"]);
+        assert!(q.function("malloc").unwrap().system);
     }
 
     #[test]

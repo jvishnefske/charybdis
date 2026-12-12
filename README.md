@@ -26,7 +26,7 @@ column.
 | Corpus | Programs | Rewrite keeps behaviour | In the subset | Rust runs identically | Command |
 |---|---|---|---|---|---|
 | Scylla's own unit tests | 9 | 9 | 9 | 9 | `./scripts/ledger.sh` |
-| Hand-written (`corpus/programs`) | 5 | 5 | 4 | 4 | `./scripts/ledger.sh` |
+| Hand-written (`corpus/programs`) | 6 | 6 | 5 | 5 | `./scripts/ledger.sh` |
 | c-testsuite `single-exec` | 220 | 198 | 136 | 134 | `./scripts/ledger.sh` |
 | the same 220 through Scylla alone | 220 | | | 77, and 1 wrong | `./scripts/scylla-alone.sh` |
 
@@ -36,8 +36,8 @@ Real projects, unmodified upstream sources (`cargo test --test projects`):
 
 | Project | Units | Linked and written back as one C file | After every rewrite pass | Findings left before the subset |
 |---|---|---|---|---|
-| bzip2 1.0.8 | 8 | behaves like the original | behaves like the original | 1,856 of 2,092 |
-| zlib 1.3.2 | 15 | behaves like the original | behaves like the original | 1,925 of 2,593 |
+| bzip2 1.0.8 | 8 | behaves like the original | behaves like the original | 1,867 of 2,103 |
+| zlib 1.3.2 | 15 | behaves like the original | behaves like the original | 1,878 of 2,546 |
 
 "Behaves like the original": built with clang and compared on stdout and
 exit code over eight scenarios each (compression levels, round trip,
@@ -47,29 +47,31 @@ Function by function, each with everything it calls (`charybdis report`):
 
 | Project | Functions | In the subset as written | After rewriting | Blocked | Scylla accepts and rustc builds |
 |---|---|---|---|---|---|
-| bzip2 1.0.8 | 108 | 14 | +1 | 93 | 14 of the 15 |
-| zlib 1.3.2 | 159 | 9 | +3 | 147 | 10 of the 12 |
+| bzip2 1.0.8 | 108 | 13 | +1 | 94 | all 14 |
+| zlib 1.3.2 | 159 | 9 | +2 | 148 | all 11 |
 
 | Piece | State |
 |---|---|
 | Front end: clang JSON AST, `compile_commands.json` or `make -n`, cross-unit linking | works on the corpora and the two projects above |
-| `check-regular`: Scylla's input language as a checker, 47 rules, each tied to Scylla's source | validated against real Scylla on 22 accepted and 50 rejected samples |
+| `check-regular`: Scylla's input language as a checker, 50 rules, each tied to Scylla's source | validated against real Scylla on 24 accepted and 56 rejected samples |
 | Ten rewrite passes (switch shapes, side effects, mutable globals, `printf`, initializers, promotions, `for`/`continue`) | each proved by the ledger |
-| Workarounds for ten Scylla defects, five of which produce wrong Rust | each has a sample that still reproduces it |
+| Heap code: `malloc`, `calloc`, `free`, `memcpy`, `memset` in the shapes Scylla matches | a corpus program using all five reaches equivalent Rust |
+| Workarounds for eleven Scylla defects, six of which produce wrong Rust | each has a sample that still reproduces it |
 
 ## Limits
 
 - **No real project reaches Rust as a whole, and little of one does in
   parts.** bzip2 and zlib survive linking and rewriting unchanged in
   behaviour, but about 1,900 findings each remain, roughly half of them
-  things Scylla cannot express at all; 27 of their 267 functions can be
+  things Scylla cannot express at all; 25 of their 267 functions can be
   translated on their own, none with more than one callee. Lua 5.4.7 does
   not get through the front end yet (computed `goto`, `offsetof`, `va_arg`,
   statement expressions). See [docs/product.md](docs/product.md).
 - **Scylla's language is small.** No null pointers, strings, `goto`,
   unions, bit-fields, pointer casts or comparisons, calls through function
-  pointers, or libc beyond `memcpy`, `memset`, `malloc`, `calloc`, `free`,
-  `exit`. charybdis rewrites what can be rewritten and refuses the rest.
+  pointers, or libc beyond `malloc`, `calloc`, `free`, `memcpy` and `memset`
+  in a few fixed shapes. charybdis rewrites what can be rewritten and
+  refuses the rest.
 - **Scylla is experimental and has had no commit since 2026-04-07.**
 - **C only**, LP64 only (x86_64 Linux), and `nix` is required.
 - The Rust stages need Scylla, which nix builds from source (OCaml 5.0,

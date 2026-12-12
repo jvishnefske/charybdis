@@ -345,3 +345,73 @@ int _main(void) { cell c[2]; c[0].x = 0; return c[0].x; }
 static int g(void) { return 0; }
 int main(void) { g(); }
 int _main(void) { return main(); }
+=== accept heap_allocation
+#include <stddef.h>
+#include <stdint.h>
+void *malloc(size_t n);
+void *calloc(size_t n, size_t size);
+void free(void *p);
+int _main(void) {
+  uint32_t n = 4u;
+  uint32_t *v = malloc(n * sizeof(uint32_t));
+  uint32_t *w = calloc(n, sizeof(uint32_t));
+  uint8_t *one = (uint8_t *)malloc(sizeof(uint8_t));
+  v[1] = 7u;
+  one[0] = 1u;
+  int r = (int)v[1] - 7 + (int)w[3] + (int)one[0] - 1;
+  free(v);
+  free(w);
+  free(one);
+  return r;
+}
+=== accept heap_copy_and_clear
+#include <stddef.h>
+#include <stdint.h>
+void *memcpy(void *dst, const void *src, size_t n);
+void *memset(void *dst, int c, size_t n);
+int _main(void) {
+  uint32_t a[3] = { 1u, 2u, 3u };
+  uint32_t b[3] = { 0u, 0u, 0u };
+  uint32_t n = 3u;
+  memcpy(b, a, n * sizeof(uint32_t));
+  memset(a, 0, 3u * sizeof(uint32_t));
+  return (int)b[2] - 3 + (int)a[1];
+}
+=== reject R-ALLOC malloc_assigned
+#include <stddef.h>
+#include <stdint.h>
+void *malloc(size_t n);
+int _main(void) { uint32_t *v; v = malloc(4u * sizeof(uint32_t)); v[1] = 7u; return (int)v[1] - 7; }
+=== reject R-ALLOC malloc_in_bytes
+#include <stddef.h>
+#include <stdint.h>
+void *malloc(size_t n);
+int _main(void) { uint32_t *v = malloc(16u); v[1] = 7u; return (int)v[1] - 7; }
+=== reject R-ALLOC malloc_of_structs
+#include <stddef.h>
+void *malloc(size_t n);
+typedef struct { int a; int b; } pair;
+int _main(void) { pair *v = malloc(2u * sizeof(pair)); v[1].a = 7; return v[1].a - 7; }
+=== reject R-MEMFN memcpy_in_bytes
+#include <stddef.h>
+#include <stdint.h>
+void *memcpy(void *dst, const void *src, size_t n);
+int _main(void) {
+  uint32_t a[3] = { 1u, 2u, 3u };
+  uint32_t b[3] = { 0u, 0u, 0u };
+  memcpy(b, a, 12u);
+  return (int)b[2] - 3;
+}
+=== reject R-MEMSET memset_nonzero
+#include <stddef.h>
+#include <stdint.h>
+void *memset(void *dst, int c, size_t n);
+int _main(void) {
+  uint32_t a[3] = { 0u, 0u, 0u };
+  memset(a, 1, 3u * sizeof(uint32_t));
+  if (a[2] == 16843009u) { return 0; }
+  return 1;
+}
+=== reject R-EXTERN-FN exit_call
+void exit(int code);
+int _main(void) { exit(0); return 1; }
