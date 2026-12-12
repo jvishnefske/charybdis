@@ -219,7 +219,7 @@ Measured on this machine (20 threads):
 
 | Step | Time |
 |---|---|
-| Clean build and all 94 tests (`cargo test --workspace`) | 47 s |
+| Clean build and all 96 tests (`cargo test --workspace`) | 47 s |
 | Coverage gate (`./scripts/coverage.sh`) | 33 s |
 | `nix flake check` | 88 s |
 | CI, five jobs, wall clock | under 2 min |
@@ -253,6 +253,13 @@ What is not:
 - Until the real-project tests the corpus was small programs only, and
   nothing in CI could have caught any of the eight front-end defects
   above. Two projects are not many: every new one has found something.
+- **A differential test only proves what it runs.** Every corpus program
+  is run once, from its entry point. That hid a miscompile in the state
+  pass: the globals of a library function became a local that was reset on
+  each call, and the output was reported as regular. It is fixed (the state
+  may only live in `main`), with a test that calls the function three
+  times, but the lesson stands for every pass: libraries need drivers that
+  call them more than once.
 - The `ledger` command is not exercised as a command by any test (the
   tests call the library underneath it).
 
