@@ -238,6 +238,20 @@ enum Tok {
     Anon(String),
 }
 
+/// True when `rest` starts with clang's spelling of an anonymous record or
+/// enum: `(unnamed struct at file:line:col)`, `(anonymous union at …)`,
+/// or (newer clang) `(unnamed at …)`. A bare `(unnamed` is not enough:
+/// `void (unnamed_t)` is a function taking a typedef named `unnamed_t`.
+fn starts_anonymous(rest: &str) -> bool {
+    ["(unnamed ", "(anonymous "].iter().any(|prefix| {
+        rest.strip_prefix(prefix).is_some_and(|after| {
+            ["struct at ", "union at ", "enum at ", "at "]
+                .iter()
+                .any(|kind| after.starts_with(kind))
+        })
+    })
+}
+
 fn lex(s: &str) -> Option<Vec<Tok>> {
     let b = s.as_bytes();
     let mut i = 0;
@@ -260,7 +274,7 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
             out.push(Tok::Num(s[st..i].parse().ok()?));
         } else if c == '(' {
             let rest = &s[i..];
-            if rest.starts_with("(unnamed") || rest.starts_with("(anonymous") {
+            if starts_anonymous(rest) {
                 let end = rest.find(')')?;
                 out.push(Tok::Anon(rest[..=end].to_string()));
                 i += end + 1;
@@ -447,6 +461,11 @@ impl Parser {
 
     fn suffixes(&mut self, base: QType) -> Option<QType> {
         if self.eat(&Tok::LParen) {
+            // C has no functions that return functions or arrays: such a
+            // type cannot be printed back, so it stays unmodelled.
+            if matches!(base.ty, Type::Func { .. } | Type::Array(..)) {
+                return None;
+            }
             let mut params = Vec::new();
             let mut variadic = false;
             if !self.eat(&Tok::RParen) {
@@ -489,6 +508,10 @@ impl Parser {
             }
             dims.push(n);
         }
+        // Nor arrays of functions.
+        if !dims.is_empty() && matches!(base.ty, Type::Func { .. }) {
+            return None;
+        }
         let mut t = base;
         for n in dims.into_iter().rev() {
             // Qualifiers of an array belong to its element type.
@@ -497,6 +520,10 @@ impl Parser {
         Some(t)
     }
 }
+
+/// Most `*`, `(` and `[` tokens in a type [`parse_type`] models; a longer
+/// one is [`Type::Unknown`].
+pub const MAX_DERIVATIONS: usize = 256;
 
 /// Parses a type name as clang prints it (`qualType` in the JSON AST).
 /// Anything outside the modelled grammar becomes [`Type::Unknown`].
@@ -509,6 +536,17 @@ pub fn parse_type(s: &str) -> QType {
     let Some(toks) = lex(&plain) else {
         return unknown();
     };
+    // Parsing, printing, comparing and dropping a type all recurse once per
+    // pointer, array or function level, so a type nested thousands deep
+    // would overflow the stack. Each level takes at least one of these
+    // tokens; no type clang prints for real code comes near the limit.
+    let derivations = toks
+        .iter()
+        .filter(|t| matches!(t, Tok::Star | Tok::LParen | Tok::LBracket))
+        .count();
+    if derivations > MAX_DERIVATIONS {
+        return unknown();
+    }
     let mut p = Parser { toks, pos: 0 };
     let Some(spec) = p.specifiers() else {
         return unknown();
@@ -570,6 +608,69 @@ mod tests {
         assert_eq!(parse_type("int (*)[3]").declare("p"), "int (*p)[3]");
         assert_eq!(parse_type("enum color").ty, Type::Enum("color".into()));
         assert_eq!(parse_type("int *restrict").declare("p"), "int *p");
+    }
+
+    #[test]
+    fn typedef_names_that_start_like_anonymous_records_are_names() {
+        // clang prints exactly this for `typedef int unnamed_t; void f(unnamed_t);`.
+        assert_eq!(
+            parse_type("void (unnamed_t)").declare("f"),
+            "void f(unnamed_t)"
+        );
+        assert_eq!(
+            parse_type("int (anonymous *, unnamed)").declare("g"),
+            "int g(anonymous *, unnamed)"
+        );
+        // Found by fuzz/ir_types: printing must not turn a name into an
+        // anonymous-record token.
+        let t = parse_type(" u(\u{c}anonymousont)");
+        assert_eq!(parse_type(&t.to_string()), t);
+        assert_eq!(
+            parse_type("union (anonymous union at x.c:1:2)").ty,
+            Type::Record {
+                union: true,
+                tag: "(anonymous union at x.c:1:2)".into()
+            }
+        );
+        assert_eq!(
+            parse_type("struct (unnamed at x.c:1:2)").ty,
+            Type::Record {
+                union: false,
+                tag: "(unnamed at x.c:1:2)".into()
+            }
+        );
+    }
+
+    #[test]
+    fn functions_returning_functions_or_arrays_are_unmodelled() {
+        // Found by fuzz/ir_types: these parsed to types the printer cannot
+        // write back (C has no such types).
+        for s in [
+            "_t(((n(on2(urn))))(n(on2(urn))))",
+            "int ((int))(int)",
+            "int ((int))[2]",
+            "int ([2])(int)",
+        ] {
+            assert!(matches!(parse_type(s).ty, Type::Unknown(_)), "{s}");
+        }
+        // Pointers to them are fine.
+        assert_eq!(
+            parse_type("int (*(*)(int))[2]").declare("f"),
+            "int (*(*f)(int))[2]"
+        );
+    }
+
+    #[test]
+    fn deeply_nested_types_are_unmodelled_instead_of_overflowing() {
+        // Found by fuzz/ir_types: printing a type thousands of pointers deep
+        // overflowed the stack.
+        let deep = format!("int {}", "*".repeat(100_000));
+        assert!(matches!(parse_type(&deep).ty, Type::Unknown(_)));
+        let parens = format!("int {}*{}", "(".repeat(50_000), ")".repeat(50_000));
+        assert!(matches!(parse_type(&parens).ty, Type::Unknown(_)));
+        let at_limit = format!("int {}", "*".repeat(MAX_DERIVATIONS));
+        let t = parse_type(&at_limit);
+        assert_eq!(parse_type(&t.to_string()), t);
     }
 
     #[test]

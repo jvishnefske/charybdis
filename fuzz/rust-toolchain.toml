@@ -1,0 +1,5 @@
+# cargo-fuzz needs nightly (-Zsanitizer); the workspace keeps the flake's
+# toolchain.
+[toolchain]
+channel = "nightly"
+profile = "minimal"
