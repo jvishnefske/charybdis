@@ -1,0 +1,47 @@
+[package]
+name = "charybdis-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+charybdis = { path = "../crates/charybdis" }
+charybdis-ir = { path = "../crates/charybdis-ir" }
+charybdis-frontend = { path = "../crates/charybdis-frontend" }
+charybdis-passes = { path = "../crates/charybdis-passes" }
+
+# Its own workspace: the main workspace's members, lock file and coverage
+# are not affected.
+[workspace]
+
+[[bin]]
+name = "ir_types"
+path = "fuzz_targets/ir_types.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_tu"
+path = "fuzz_targets/import_tu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "project_commands"
+path = "fuzz_targets/project_commands.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ledger"
+path = "fuzz_targets/ledger.rs"
+test = false
+doc = false
+bench = false

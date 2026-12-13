@@ -280,10 +280,11 @@ pub fn run_corpus(corpus: &Path, work: &Path, with_scylla: bool) -> Result<Vec<R
     Ok(rows.into_inner().unwrap().into_values().collect())
 }
 
-/// Parses a ledger file.
+/// Parses a ledger file. A line whose first non-blank character is `#` is
+/// a comment, indented or not.
 pub fn parse(text: &str) -> Result<Vec<Row>, String> {
     text.lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
         .map(|l| {
             let w: Vec<&str> = l.split_whitespace().collect();
             match w.as_slice() {
@@ -438,6 +439,14 @@ mod tests {
             "2 programs: 2 behaviour-preserved, 1 regular, 1 accepted by Scylla, 1 Rust-equivalent"
         ));
         assert!(parse("only two").is_err());
+    }
+
+    #[test]
+    fn indented_comments_are_comments() {
+        // Found by fuzz/ledger: an indented `#` line was read as a row named
+        // `#`, which `render` then wrote as a comment.
+        let text = "a regular - ok\n  # name c-stage blocker rust-stage\n\t#x\n";
+        assert_eq!(parse(text).unwrap(), vec![r("a", "regular", "-", "ok")]);
     }
 
     #[test]

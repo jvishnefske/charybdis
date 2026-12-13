@@ -1,0 +1,4 @@
+make: Entering directory '/project/src'
+gcc -O2 -Iinclude -DFOO=1 -std=c99 -c main.c -o main.o && cc -c "util dir/u.c"
+make: Leaving directory '/project/src'
+clang -fPIC -MD -MF x.d -c a.c b.c; echo done
