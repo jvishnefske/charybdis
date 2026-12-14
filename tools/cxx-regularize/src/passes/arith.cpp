@@ -42,6 +42,8 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 
+#include <algorithm>
+
 using namespace clang;
 
 namespace {
@@ -83,6 +85,9 @@ public:
   explicit Arith(cxxr::Session &S) : S(S) {}
 
   std::optional<std::string> rewrite(const Stmt *N, cxxr::Rebuilder &RB) {
+    if (std::optional<std::string> L = constantMacro(N)) {
+      return L;
+    }
     if (const auto *BO = dyn_cast<BinaryOperator>(N)) {
       return binary(BO, RB);
     }
@@ -94,6 +99,36 @@ public:
 
 private:
   cxxr::Session &S;
+
+  static bool containsArith(const Stmt *N) {
+    if (const auto *BO = dyn_cast<BinaryOperator>(N);
+        BO != nullptr && helper(BO->getOpcode(), true) != nullptr) {
+      return true;
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(N);
+        UO != nullptr && (UO->getOpcode() == UO_Minus || UO->getOpcode() == UO_Not)) {
+      return true;
+    }
+    return std::ranges::any_of(N->children(), [](const Stmt *C) { return C != nullptr && containsArith(C); });
+  }
+
+  // A whole macro expansion that is an integer constant expression with
+  // arithmetic inside (INT_MIN is `(-INT_MAX - 1)`) becomes its value,
+  // spelled as a literal of its type: the same value of the same type.
+  std::optional<std::string> constantMacro(const Stmt *N) const {
+    const auto *E = dyn_cast<Expr>(N);
+    if (E == nullptr || !E->getBeginLoc().isMacroID() || !E->getEndLoc().isMacroID() ||
+        S.SM.getExpansionLoc(E->getBeginLoc()) != S.SM.getExpansionLoc(E->getEndLoc()) ||
+        E->isValueDependent() || !E->getType()->isIntegerType() || cxxr::literalValue(E, S.Ctx) ||
+        !containsArith(E) || S.fileRange(E->getSourceRange()).isInvalid()) {
+      return std::nullopt;
+    }
+    const std::optional<llvm::APSInt> V = E->getIntegerConstantExpr(S.Ctx);
+    if (!V) {
+      return std::nullopt;
+    }
+    return cxxr::spellLiteral(*V, E->getType(), S.Ctx);
+  }
 
   // An operand converted to the type the operator computes in. AsArg: the
   // text becomes a function argument (outer parentheses can go). nullopt

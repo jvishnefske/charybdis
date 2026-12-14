@@ -6,10 +6,10 @@
 // C++'s results here and abort only where C++ is undefined.
 int main() {
   int max = INT_MAX;
-  int min = INT_MIN;
+  int min = std::numeric_limits<std::int32_t>::min();
   unsigned zero = 0;
   unsigned long ulmax = 18446744073709551615UL;
-  long lmin = LONG_MIN;
+  long lmin = std::numeric_limits<std::int64_t>::min();
   std::printf("%d %d %d\n", cb::add(cb::sub(max, 1), 1), cb::add(min, 0), cb::neg(cb::add(min, 1)));
   std::printf("%u %u\n", cb::wrapping_sub(zero, 1U), cb::wrapping_neg(zero));
   std::printf("%lu %lu\n", cb::wrapping_add(ulmax, 1UL), cb::wrapping_mul(ulmax, 2UL));

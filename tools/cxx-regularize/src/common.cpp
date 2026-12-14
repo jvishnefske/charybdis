@@ -426,6 +426,11 @@ std::optional<std::string> Rebuilder::arg(const Expr *E) {
     if (BO != nullptr && BO->getOpcode() == BO_Comma) {
       break;
     }
+    // Parentheses written by a macro stay: the macro's invocation stands
+    // for the whole parenthesised expression.
+    if (P->getLParen().isMacroID() || P->getRParen().isMacroID()) {
+      break;
+    }
     Inner = P->getSubExpr();
   }
   return text(Inner);

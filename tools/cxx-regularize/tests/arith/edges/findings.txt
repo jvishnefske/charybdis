@@ -1,2 +1,0 @@
-input.cpp:8:13: [RW-CXX-ARITH] not rewritten: part of it is written inside a macro expansion
-input.cpp:11:15: [RW-CXX-ARITH] not rewritten: part of it is written inside a macro expansion
