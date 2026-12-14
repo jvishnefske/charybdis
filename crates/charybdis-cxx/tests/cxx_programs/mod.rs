@@ -1199,8 +1199,8 @@ fn vectors() -> Fixture {
 
 /// `std::optional`: `std::nullopt` as initialiser, argument, return value
 /// and assigned value; `std::make_optional` of an integer and of a cloned
-/// string; `has_value`, `value`, `value_or` (with a cloned string
-/// argument).
+/// string; `has_value`, `value`, `value_or` (on a `Copy` payload: on any
+/// other, Rust's `unwrap_or` would consume the option, R-CORE-UNWRAP).
 fn options() -> Fixture {
     let ou = || opt_t(ti(USIZE));
     let oi = || opt_t(ti(I32));
@@ -1255,19 +1255,12 @@ fn options() -> Fixture {
             let_("name", Ty::String, sf("x")),
             let_("os", opt_t(Ty::String), some(clone(var("name")))),
             println_b(method(var("os"), Method::IsSome, vec![])),
-            let_("dflt", Ty::String, sf("none")),
-            let_(
-                "got",
-                Ty::String,
-                method(var("os"), Method::UnwrapOr, vec![clone(var("dflt"))]),
-            ),
-            println_b(var("got")),
         ]),
     ];
     fx(
         "options",
         program(vec![], vec![], fns),
-        "true\n1\nfalse\n99\n-1\n4\n-1\n3\nfalse\ntrue\nx\n",
+        "true\n1\nfalse\n99\n-1\n4\n-1\n3\nfalse\ntrue\n",
     )
 }
 

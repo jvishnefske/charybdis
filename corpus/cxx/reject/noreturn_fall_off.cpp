@@ -1,4 +1,4 @@
-// expect: R-CXX-NORETURN
+// expect: R-CORE-RETURN
 // why: a non-void function can flow off its end (undefined in C++, a compile error in Rust), although no run takes that path.
 #include "charybdis.hpp"
 

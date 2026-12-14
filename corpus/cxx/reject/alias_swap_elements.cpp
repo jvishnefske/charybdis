@@ -1,4 +1,4 @@
-// expect: R-CXX-ALIAS
+// expect: R-CORE-ALIAS
 // why: two mutable references into the same vector in one call are two overlapping &mut borrows, which Rust rejects.
 #include "charybdis.hpp"
 

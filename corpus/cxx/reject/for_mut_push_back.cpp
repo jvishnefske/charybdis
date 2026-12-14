@@ -1,4 +1,4 @@
-// expect: R-CXX-FOR-MUT
+// expect: R-CORE-FOR-MUT
 // why: the body of a range-for may push_back onto the vector it iterates, which would invalidate the iterators (the branch is not taken at run time).
 #include "charybdis.hpp"
 
