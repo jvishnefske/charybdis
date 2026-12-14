@@ -1,0 +1,8 @@
+input.cpp:23:9: [RW-CXX-HEAP] owning pointer 'a' kept: it is initialised from a braced list with elements
+input.cpp:25:9: [RW-CXX-HEAP] owning pointer 'c' kept: the pointer itself is used (not only *p or p->m) at line 27
+input.cpp:36:8: [RW-CXX-HEAP] owning pointer 'q' kept: the pointer itself is used (not only *p or p->m) at line 37
+input.cpp:41:8: [RW-CXX-HEAP] owning pointer 'r' kept: an argument has side effects (make_unique evaluates it before allocating)
+input.cpp:45:8: [RW-CXX-HEAP] owning pointer 'leak' kept: it is never deleted
+input.cpp:48:8: [RW-CXX-HEAP] owning pointer 'maybe' kept: its delete at line 50 is not a statement of the block that declares it
+input.cpp:54:11: [RW-CXX-HEAP] owning pointer 'l' kept: its type has a destructor and 'other', declared after it, would now be destroyed first
+input.cpp:60:16: [RW-CXX-HEAP] owning pointer 'names' kept: its elements have a destructor (a vector destroys them in the other order)

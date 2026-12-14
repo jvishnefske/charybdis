@@ -9,6 +9,7 @@ struct Stats {
   int count;
   long sum;
   Point last;
+  long mean() const { return sum / count; }
 };
 
 // Members reached through `->`, the whole object assigned through `*`,
@@ -24,6 +25,9 @@ void translate(Point &p, int dx, int dy) {
   p.y += dy;
 }
 
+// A const member function called through `->`.
+long report(const Stats &s) { return s.mean() + s.last.x; }
+
 void reset(Point &p) { p = Point{0, 0}; }
 
 int main() {
@@ -35,6 +39,7 @@ int main() {
   }
   translate(st.last, 1, 1);
   std::printf("%d %ld (%d, %d)\n", st.count, st.sum, st.last.x, st.last.y);
+  std::printf("%ld\n", report(st));
   reset((st.last));
   std::printf("(%d, %d)\n", st.last.x, st.last.y);
   return 0;
