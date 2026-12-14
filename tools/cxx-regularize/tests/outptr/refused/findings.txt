@@ -1,0 +1,7 @@
+input.cpp:6:20: [RW-CXX-OUTPTR] pointer parameter 'out' kept: it is used other than dereferenced at line 7
+input.cpp:13:18: [RW-CXX-OUTPTR] pointer parameter 'out' kept: the call at line 24 does not pass '&lvalue'
+input.cpp:16:23: [RW-CXX-OUTPTR] pointer parameter 'p' kept: it is used other than dereferenced at line 16
+input.cpp:19:18: [RW-CXX-OUTPTR] pointer parameter 'out' kept: it is named other than in a direct call (its address may be taken)
+input.cpp:22:19: [RW-CXX-OUTPTR] pointer parameter 'out' kept: it is used other than dereferenced at line 24
+input.cpp:29:20: [RW-CXX-OUTPTR] pointer parameter 'out' kept: it has a default argument
+input.cpp:33:19: [RW-CXX-OUTPTR] pointer parameter 'out' kept: part of the rewrite is inside a macro expansion

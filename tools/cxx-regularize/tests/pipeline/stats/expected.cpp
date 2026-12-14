@@ -1,7 +1,7 @@
 #include "charybdis.hpp"
 
 // A checksum over a small table, in the types ordinary code uses.
-std::uint32_t checksum(const std::uint8_t *data, std::uint64_t n) {
+std::uint32_t checksum(std::span<const std::uint8_t> data, std::uint64_t n) {
   std::uint32_t sum = 0;
   for (const std::uint64_t i : cb::range(0UL, n)) {
     sum = cb::wrapping_add(cb::wrapping_mul(sum, 31U), static_cast<std::uint32_t>(data[i]));
