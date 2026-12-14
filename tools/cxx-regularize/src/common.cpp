@@ -3,7 +3,9 @@
 
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ParentMapContext.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/Lex/Lexer.h"
@@ -250,6 +252,59 @@ RegisterPass::RegisterPass(const char *Name, const char *Summary, void (*Run)(Se
 
 // ---- Rebuilder --------------------------------------------------------------
 
+namespace {
+
+class TopLevelVisitor : public RecursiveASTVisitor<TopLevelVisitor> {
+public:
+  TopLevelVisitor(Session &S, const std::function<void(const Stmt *)> &F) : S(S), F(F) {}
+
+  bool TraverseDecl(Decl *D) {
+    if (D == nullptr || D->isImplicit()) {
+      return true;
+    }
+    if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+      if (FD->doesThisDeclarationHaveABody() && FD->getBody() != nullptr && S.inMainFile(FD)) {
+        // Everything nested (lambdas, local classes) is inside this body.
+        F(FD->getBody());
+        return true;
+      }
+    }
+    if (const auto *VD = dyn_cast<VarDecl>(D)) {
+      if (!isa<ParmVarDecl>(VD) && !VD->isLocalVarDecl() && VD->hasInit() && S.inMainFile(VD)) {
+        F(VD->getInit());
+      }
+    }
+    if (const auto *FD = dyn_cast<FieldDecl>(D)) {
+      if (FD->hasInClassInitializer() && FD->getInClassInitializer() != nullptr && S.inMainFile(FD)) {
+        F(FD->getInClassInitializer());
+      }
+    }
+    return RecursiveASTVisitor::TraverseDecl(D);
+  }
+
+private:
+  Session &S;
+  const std::function<void(const Stmt *)> &F;
+};
+
+} // namespace
+
+void forEachTopLevelCode(Session &S, const std::function<void(const Stmt *)> &F) {
+  TopLevelVisitor V(S, F);
+  V.TraverseDecl(S.Ctx.getTranslationUnitDecl());
+}
+
+bool isUnevaluatedOrConstant(const Stmt *S) {
+  if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, ConstantExpr, RequiresExpr, ConceptSpecializationExpr>(
+          S)) {
+    return true;
+  }
+  if (const auto *T = dyn_cast<CXXTypeidExpr>(S)) {
+    return !T->isPotentiallyEvaluated();
+  }
+  return false;
+}
+
 std::vector<const Stmt *> writtenChildren(const Stmt *S) {
   std::vector<const Stmt *> Out;
   if (const auto *FR = dyn_cast<CXXForRangeStmt>(S)) {
@@ -258,6 +313,14 @@ std::vector<const Stmt *> writtenChildren(const Stmt *S) {
       if (C != nullptr) {
         Out.push_back(C);
       }
+    }
+    return Out;
+  }
+  if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(S)) {
+    // The callee is the operator's token(s) (for `a[i]`, the brackets
+    // around the index): not an operand.
+    for (const Expr *A : OC->arguments()) {
+      Out.push_back(A);
     }
     return Out;
   }
@@ -277,8 +340,14 @@ std::vector<const Stmt *> writtenChildren(const Stmt *S) {
 
 std::optional<std::string> Rebuilder::text(const Stmt *Node) {
   const CharSourceRange R = S.fileRange(Node->getSourceRange());
-  if (std::optional<std::string> New = O(Node, *this)) {
+  if (Opaque && Opaque(Node)) {
     if (R.isValid()) {
+      return S.text(R);
+    }
+    return std::nullopt;
+  }
+  if (std::optional<std::string> New = O(Node, *this)) {
+    if (R.isValid() && !isUnwritable(New)) {
       return New;
     }
     finding(Node->getBeginLoc(), "not rewritten: written inside a macro expansion");
@@ -362,19 +431,24 @@ std::optional<std::string> Rebuilder::arg(const Expr *E) {
   return text(Inner);
 }
 
+const std::string &Rebuilder::unwritable() {
+  static const std::string Sentinel("\0unwritable", 11);
+  return Sentinel;
+}
+
 bool Rebuilder::changes(const Stmt *Node) {
+  if (Opaque && Opaque(Node)) {
+    return false;
+  }
   const bool Was = Dry;
   Dry = true;
   bool Changed = false;
-  if (O(Node, *this)) {
-    Changed = true;
+  if (const std::optional<std::string> New = O(Node, *this)) {
+    // An override that reproduces the original text changes nothing.
+    const CharSourceRange R = S.fileRange(Node->getSourceRange());
+    Changed = R.isInvalid() || isUnwritable(New) || *New != S.text(R);
   } else {
-    for (const Stmt *C : writtenChildren(Node)) {
-      if (changes(C)) {
-        Changed = true;
-        break;
-      }
-    }
+    Changed = std::ranges::any_of(writtenChildren(Node), [&](const Stmt *C) { return changes(C); });
   }
   Dry = Was;
   return Changed;
@@ -387,11 +461,11 @@ void Rebuilder::finding(SourceLocation Loc, const std::string &Message) {
 }
 
 bool Rebuilder::apply(const Stmt *Node) {
-  if (!changes(Node)) {
-    return false;
-  }
+  const bool Changed = changes(Node);
+  // Rebuilt even when nothing changes, so that the override's findings are
+  // recorded.
   const std::optional<std::string> New = text(Node);
-  if (!New) {
+  if (!Changed || !New) {
     return false;
   }
   if (!S.replace(Node->getSourceRange(), *New)) {

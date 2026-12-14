@@ -125,7 +125,12 @@ public:
   // Returns the new text of a node, or nullopt to keep it (and look inside).
   using Override = std::function<std::optional<std::string>(const clang::Stmt *, Rebuilder &)>;
 
-  Rebuilder(Session &S, Override O) : S(S), O(std::move(O)) {}
+  // Nodes kept verbatim and not looked into (unevaluated operands,
+  // constant expressions...).
+  using Predicate = std::function<bool(const clang::Stmt *)>;
+
+  Rebuilder(Session &S, Override O, Predicate Opaque = nullptr)
+      : S(S), O(std::move(O)), Opaque(std::move(Opaque)) {}
 
   // The rebuilt text of a node, or nullopt when it is not writable (in a
   // macro) and something inside it would change; a finding is recorded
@@ -140,6 +145,11 @@ public:
   // dry run (changes()) records none.
   void finding(clang::SourceLocation Loc, const std::string &Message);
   [[nodiscard]] bool dry() const { return Dry; }
+  // What an override returns when it would rewrite the node but a part it
+  // needs is not writable (inside a macro): the node is then reported and
+  // kept, and counts as a change its parents cannot make either.
+  static const std::string &unwritable();
+  static bool isUnwritable(const std::optional<std::string> &T) { return T && *T == unwritable(); }
   Session &session() { return S; }
 
   // Rebuilds Node and replaces its text in the file if anything changed.
@@ -149,9 +159,23 @@ public:
 private:
   Session &S;
   Override O;
+  Predicate Opaque;
   bool Dry = false;
   std::optional<std::string> splice(const clang::Stmt *Node, clang::CharSourceRange R);
 };
+
+// Calls F on every outermost piece of code of the main file that an
+// expression rewrite edits as a whole: the body of each function not nested
+// in another function's body, and each initializer of a namespace-scope
+// variable or a field. Template patterns are included (their dependent
+// nodes are for the caller to skip); instantiations are not.
+void forEachTopLevelCode(Session &S, const std::function<void(const clang::Stmt *)> &F);
+
+// True for nodes whose operands are not evaluated, or are constant
+// expressions the program spells at compile time (case labels, array bounds,
+// template arguments): sizeof, alignof, decltype, noexcept, typeid of a
+// type, ConstantExpr.
+bool isUnevaluatedOrConstant(const clang::Stmt *S);
 
 // The children of a node as written in the source, in source order. Range
 // for loops show only their range initializer and body; nulls are dropped.

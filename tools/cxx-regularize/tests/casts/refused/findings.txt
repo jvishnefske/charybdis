@@ -1,0 +1,4 @@
+input.cpp:10:26: [RW-CXX-CASTS] cast kept: between non-arithmetic types it may be a reinterpret_cast or const_cast
+input.cpp:12:23: [RW-CXX-CASTS] cast kept: between non-arithmetic types it may be a reinterpret_cast or const_cast
+input.cpp:13:20: [RW-CXX-CASTS] implicit conversion kept: no fixed-width name for its type
+input.cpp:14:19: [RW-CXX-CASTS] not rewritten: part of it is written inside a macro expansion

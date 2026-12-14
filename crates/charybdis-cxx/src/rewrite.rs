@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The passes, in the order one round runs them.
-pub const PASSES: &[&str] = &["int-types"];
+pub const PASSES: &[&str] = &["casts", "arith", "int-types"];
 
 /// The environment variable naming the tool's executable.
 pub const TOOL_ENV: &str = "CHARYBDIS_CXX_REGULARIZE";
