@@ -278,6 +278,7 @@ pass_tests! {
     span => "span",
     arrays => "arrays",
     outptr => "outptr",
+    null => "null",
     casts => "casts",
     arith => "arith",
     int_types => "int-types",

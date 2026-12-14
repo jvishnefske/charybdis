@@ -1,0 +1,6 @@
+input.cpp:8:17: [RW-CXX-NULL] nullable parameter 'out' kept: it does not point to a constant scalar
+input.cpp:15:25: [RW-CXX-NULL] nullable parameter 'p' kept: a call or write that could change the pointee comes before its last use at line 16
+input.cpp:21:21: [RW-CXX-NULL] nullable parameter 'p' kept: a call or write that could change the pointee comes before its last use at line 22
+input.cpp:27:21: [RW-CXX-NULL] nullable parameter 'p' kept: a call or write that could change the pointee shares a loop with its uses at line 33
+input.cpp:39:22: [RW-CXX-NULL] nullable parameter 'p' kept: the call at line 49 passes neither nullptr nor the address of an initialised variable
+input.cpp:42:21: [RW-CXX-NULL] nullable parameter 'p' kept: another argument of the call at line 50 has side effects
