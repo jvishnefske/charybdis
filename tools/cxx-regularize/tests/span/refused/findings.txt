@@ -1,0 +1,6 @@
+input.cpp:6:22: [RW-CXX-SPAN] pointer parameter 'p' kept: the call at line 36 does not pass a whole array (a C array, a vector's or array's data(), or a span parameter)
+input.cpp:10:21: [RW-CXX-SPAN] pointer parameter 'p' kept: the call at line 37 does not pass a whole array (a C array, a vector's or array's data(), or a span parameter)
+input.cpp:13:21: [RW-CXX-SPAN] pointer parameter 'p' kept: it is used other than by subscript at line 15
+input.cpp:22:26: [RW-CXX-SPAN] pointer parameter 'p' kept: the address of an element is taken at line 22
+input.cpp:25:24: [RW-CXX-SPAN] pointer parameter 'p' kept: it is used other than by subscript at line 25
+input.cpp:28:23: [RW-CXX-SPAN] pointer parameter 'p' kept: it is used other than by subscript at line 28

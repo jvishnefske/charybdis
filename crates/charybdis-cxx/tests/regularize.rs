@@ -274,6 +274,8 @@ pass_tests! {
     incdec => "incdec",
     default_args => "default-args",
     overloads => "overloads",
+    span => "span",
+    outptr => "outptr",
     casts => "casts",
     arith => "arith",
     int_types => "int-types",
