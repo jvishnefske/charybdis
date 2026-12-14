@@ -575,9 +575,10 @@ impl<'p> Pr<'p> {
                 let p = bin_prec(*op);
                 let cmp = p == P_CMP;
                 let lt = self.expr(l);
-                let lt = if lt.prec < p || (cmp && lt.prec == p) {
-                    lt.paren()
-                } else if lt.ends_cast && matches!(op, BinOp::Lt | BinOp::Shl) {
+                // `x as T < y` and `x as T << y` would read `T<` as the
+                // start of generic arguments.
+                let generic_like = lt.ends_cast && matches!(op, BinOp::Lt | BinOp::Shl);
+                let lt = if lt.prec < p || (cmp && lt.prec == p) || generic_like {
                     lt.paren()
                 } else {
                     lt
@@ -682,8 +683,10 @@ impl<'p> Pr<'p> {
             ExprKind::Clone(x) => {
                 // `b.clone()` on a `Box` would clone the box: the payload
                 // is `(*b).clone()`.
+                // Through a reference, `Clone(Deref(r))` is `r.clone()`.
                 let r = match &x.kind {
                     ExprKind::Unbox(_) => self.expr(x).at_least(P_POSTFIX).text,
+                    ExprKind::Deref(r) => self.receiver(r),
                     _ => self.receiver(x),
                 };
                 self.postfix(x, format!("{r}.clone()"))

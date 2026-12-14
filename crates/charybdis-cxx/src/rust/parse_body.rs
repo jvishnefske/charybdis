@@ -51,8 +51,18 @@ pub(super) fn int_literal(e: &syn::Expr) -> Option<(i128, Option<Int>)> {
             expr,
             ..
         }) => {
-            let (v, t) = int_literal(expr)?;
-            Some((-v, t))
+            // `-5` is a literal; `- -5` negates the literal -5.
+            let mut inner = &**expr;
+            while let syn::Expr::Paren(p) = inner {
+                inner = &p.expr;
+            }
+            match inner {
+                syn::Expr::Lit(_) => {
+                    let (v, t) = int_literal(inner)?;
+                    Some((-v, t))
+                }
+                _ => None,
+            }
         }
         syn::Expr::Paren(p) => int_literal(&p.expr),
         _ => None,
@@ -1409,7 +1419,15 @@ impl<'c, 'p> Body<'c, 'p> {
             if !m.args.is_empty() {
                 return self.rep(m.span(), "R-RS-EXPR", "`clone` takes no arguments");
             }
-            return mk(ExprKind::Clone(Box::new(recv0)));
+            // Through a reference the core writes `Clone(Deref(r))`.
+            let recv = match self.ty_of(&recv0) {
+                Some(Ty::Ref { .. }) => {
+                    let at = recv0.pos;
+                    Expr::at(ExprKind::Deref(Box::new(recv0)), at)
+                }
+                _ => recv0,
+            };
+            return mk(ExprKind::Clone(Box::new(recv)));
         }
         let Some(meth) = builtin_method(&name) else {
             return self.rep(

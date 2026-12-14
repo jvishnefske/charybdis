@@ -431,7 +431,8 @@ impl<'p> Env<'p> {
                 let t = self.type_of(x)?;
                 match op {
                     UnOp::Neg => {
-                        if matches!(x.kind, ExprKind::Int { .. }) {
+                        // `-5` is the literal -5; `-(-5)` negates a literal.
+                        if matches!(x.kind, ExprKind::Int { value, .. } if value >= 0) {
                             return Err(err(
                                 pos,
                                 "R-CORE-LITERAL",
@@ -574,10 +575,8 @@ impl<'p> Env<'p> {
                 })
             }
             ExprKind::Clone(x) => {
-                let t = match self.type_of(x)? {
-                    Ty::Ref { inner, .. } => *inner,
-                    t => t,
-                };
+                // Through a reference the core writes `Clone(Deref(r))`.
+                let t = self.type_of(x)?;
                 if self.is_copy(&t) {
                     Err(err(
                         pos,
