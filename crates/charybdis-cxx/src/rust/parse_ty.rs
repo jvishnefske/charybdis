@@ -10,19 +10,28 @@ pub(super) fn ty(cx: &mut Cx, t: &syn::Type, generics: &[String]) -> Option<Ty> 
     match t {
         syn::Type::Paren(p) => ty(cx, &p.elem, generics),
         syn::Type::Path(tp) => {
-            if tp.qself.is_some() || tp.path.leading_colon.is_some() || tp.path.segments.len() != 1
+            // `syn` reads `F(A)` in a type position only inside a bound, so
+            // parenthesised arguments are guarded here rather than given an
+            // arm of their own.
+            if tp.qself.is_some()
+                || tp.path.leading_colon.is_some()
+                || tp.path.segments.len() != 1
+                || matches!(
+                    tp.path.segments[0].arguments,
+                    syn::PathArguments::Parenthesized(_)
+                )
             {
                 cx.rep(
                     t.span(),
                     "R-RS-TYPE",
-                    "a type of R is a single name (`Vec<T>`, not `std::vec::Vec<T>`)",
+                    "a type of R is a single name with `<>` arguments (`Vec<T>`, not `std::vec::Vec<T>`)",
                 );
                 return None;
             }
             let seg = &tp.path.segments[0];
             let name = seg.ident.to_string();
             let args: Vec<&syn::Type> = match &seg.arguments {
-                syn::PathArguments::None => vec![],
+                syn::PathArguments::None | syn::PathArguments::Parenthesized(_) => vec![],
                 syn::PathArguments::AngleBracketed(a) => {
                     let mut v = Vec::new();
                     for g in &a.args {
@@ -35,10 +44,6 @@ pub(super) fn ty(cx: &mut Cx, t: &syn::Type, generics: &[String]) -> Option<Ty> 
                         }
                     }
                     v
-                }
-                syn::PathArguments::Parenthesized(_) => {
-                    cx.rep(t.span(), "R-RS-TYPE", "function types are not in R");
-                    return None;
                 }
             };
             let one = |cx: &mut Cx| -> Option<Box<Ty>> {

@@ -232,7 +232,10 @@ impl Walker<'_> {
             );
         }
         let name = s(d, "name").unwrap_or("").to_string();
-        if matches!(s(d, "storageClass"), Some("static") | Some("extern")) || flag(d, "tls") {
+        // clang marks a `thread_local` variable with `"tls": "static"` or
+        // `"dynamic"` (a string, not a boolean), with no storage class.
+        if matches!(s(d, "storageClass"), Some("static") | Some("extern")) || d.get("tls").is_some()
+        {
             return self.fail_at(
                 d,
                 "R-CXX-GLOBAL",
@@ -297,20 +300,19 @@ impl Walker<'_> {
     }
 
     fn for_range(&mut self, v: &Value) -> R<Vec<Stmt>> {
+        // clang prints all eight children of a range `for` (init, range,
+        // begin, end, cond, inc, loop variable, body), `{}` for a missing one.
         let kids = inner(v);
-        if kids.len() < 3 {
-            return self.fail_at(v, "R-CXX-UNSUPPORTED", "malformed range for");
-        }
-        if !kind(&kids[0]).is_empty() {
+        if !kind(kids.first()?).is_empty() {
             return self.fail_at(
                 v,
                 "R-CXX-CONTROL",
                 "a range `for` with an initialiser is not in the subset",
             );
         }
-        let range = inner(&kids[1]).first().and_then(|d| inner(d).first())?;
-        let var = inner(&kids[kids.len() - 2]).first()?;
-        let body = &kids[kids.len() - 1];
+        let range = inner(kids.get(1)?).first().and_then(|d| inner(d).first())?;
+        let var = inner(kids.get(kids.len().checked_sub(2)?)?).first()?;
+        let body = kids.last()?;
         let name = s(var, "name").unwrap_or("").to_string();
         let (vt, _) = self.decl_ty(var)?;
         let r = Self::skip_cleanups(range);

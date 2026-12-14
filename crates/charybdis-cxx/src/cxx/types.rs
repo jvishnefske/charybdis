@@ -202,10 +202,8 @@ impl Parser<'_> {
             } else if self.eat_punct("*") {
                 decl.push("*");
             } else if self.eat_punct("[") {
-                while !self.eat_punct("]") {
-                    if self.peek().is_none() {
-                        return Err(self.err());
-                    }
+                // The extent is skipped: any C array is rejected.
+                while self.peek().is_some() && !self.eat_punct("]") {
                     self.i += 1;
                 }
                 decl.push("[]");
@@ -273,10 +271,9 @@ fn convert(
         args: args.clone(),
         decl: Vec::new(),
     };
+    // After the checks above `decl` holds only `&` and `const`, and clang
+    // never spells a `const` after a `&` (it would be ignored anyway).
     if decl.first() == Some(&"&") {
-        if decl.len() > 1 {
-            return Err(("R-CXX-UNSUPPORTED", format!("type `{src}`")));
-        }
         let inner = value_ty(&base, src, names)?;
         if inner.is_view() {
             return Err(("R-CXX-UNSUPPORTED", format!("reference to a view `{src}`")));
@@ -295,11 +292,17 @@ fn convert(
     ))
 }
 
-fn one_arg<'a>(args: &'a [Arg], src: &str) -> Result<&'a Spelled, TyError> {
-    match args {
-        [Arg::Ty(t)] => Ok(t),
-        _ => Err(("R-CXX-UNSUPPORTED", format!("type `{src}`"))),
-    }
+/// Exactly `N` type arguments (`std::span<T, 3>` and
+/// `std::vector<T, Alloc>` are not in the subset).
+fn ty_args<'a, const N: usize>(args: &'a [Arg], src: &str) -> Result<[&'a Spelled; N], TyError> {
+    args.iter()
+        .map(|a| match a {
+            Arg::Ty(t) => Some(t),
+            Arg::Num(_) => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .and_then(|v| v.try_into().ok())
+        .ok_or_else(|| ("R-CXX-UNSUPPORTED", format!("type `{src}`")))
 }
 
 /// An owned element type: no `const`, no reference, no view.
@@ -370,27 +373,28 @@ fn value_ty(
     }
     match n {
         "std::array" => {
-            let [Arg::Ty(t), l] = args.as_slice() else {
-                return Err(("R-CXX-UNSUPPORTED", format!("type `{src}`")));
-            };
-            let len = match l {
-                Arg::Num(v) => Len::Lit(
-                    len_value(v).ok_or(("R-CXX-UNSUPPORTED", format!("array length `{v}`")))?,
+            // `std::array` has exactly a type and a length.
+            let (t, len) = match args.as_slice() {
+                [Arg::Ty(t), Arg::Num(v)] => (
+                    t,
+                    Len::Lit(
+                        len_value(v).ok_or(("R-CXX-UNSUPPORTED", format!("array length `{v}`")))?,
+                    ),
                 ),
-                Arg::Ty(Spelled::Name {
+                [Arg::Ty(t), Arg::Ty(Spelled::Name {
                     name,
                     args,
                     decl,
                     konst: false,
-                }) if args.is_empty() && decl.is_empty() && !name.contains("::") => {
-                    Len::Const(name.clone())
+                })] if args.is_empty() && decl.is_empty() && !name.contains("::") => {
+                    (t, Len::Const(name.clone()))
                 }
                 _ => return Err(("R-CXX-UNSUPPORTED", format!("array length in `{src}`"))),
             };
             Ok(Ty::Array(Box::new(elem(t, src, names)?), len))
         }
         "std::span" => {
-            let t = one_arg(args, src)?;
+            let [t] = ty_args(args, src)?;
             let (inner, konst) = convert(t, src, names)?;
             if matches!(inner, Ty::Ref { .. }) || inner.is_view() {
                 return Err(("R-CXX-UNSUPPORTED", format!("type `{src}`")));
@@ -400,13 +404,17 @@ fn value_ty(
                 mutable: !konst,
             })
         }
-        "std::optional" => Ok(Ty::Option(Box::new(elem(one_arg(args, src)?, src, names)?))),
-        "std::vector" => Ok(Ty::Vec(Box::new(elem(one_arg(args, src)?, src, names)?))),
-        "std::unique_ptr" => Ok(Ty::Boxed(Box::new(elem(one_arg(args, src)?, src, names)?))),
+        "std::optional" | "std::vector" | "std::unique_ptr" => {
+            let [t] = ty_args(args, src)?;
+            let t = Box::new(elem(t, src, names)?);
+            Ok(match n {
+                "std::optional" => Ty::Option(t),
+                "std::vector" => Ty::Vec(t),
+                _ => Ty::Boxed(t),
+            })
+        }
         "std::expected" => {
-            let [Arg::Ty(t), Arg::Ty(e)] = args.as_slice() else {
-                return Err(("R-CXX-UNSUPPORTED", format!("type `{src}`")));
-            };
+            let [t, e] = ty_args(args, src)?;
             Ok(Ty::Result(
                 Box::new(elem(t, src, names)?),
                 Box::new(elem(e, src, names)?),

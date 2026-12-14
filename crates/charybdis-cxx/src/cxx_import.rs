@@ -144,34 +144,11 @@ pub(crate) fn include_findings(src: &str, file: &str) -> Vec<Finding> {
     let mut seen_include = false;
     let mut seen_code = false;
     for (i, raw) in src.lines().enumerate() {
-        // Drop comments (block comments may span lines).
-        let mut line = String::new();
-        let b = raw.as_bytes();
-        let mut j = 0;
-        while j < b.len() {
-            if in_comment {
-                if raw[j..].starts_with("*/") {
-                    in_comment = false;
-                    j += 2;
-                } else {
-                    j += 1;
-                }
-            } else if raw[j..].starts_with("/*") {
-                in_comment = true;
-                j += 2;
-            } else if raw[j..].starts_with("//") {
-                break;
-            } else {
-                line.push(b[j] as char);
-                j += 1;
-            }
-        }
+        let (line, first) = strip_comments(raw.as_bytes(), &mut in_comment);
+        let line = String::from_utf8_lossy(&line);
         let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        let col = (raw.len() - raw.trim_start().len()) as u32 + 1;
-        let p = Pos::new(i as u32 + 1, col);
+        let Some(first) = first else { continue };
+        let p = Pos::new(i as u32 + 1, first as u32 + 1);
         if let Some(d) = t.strip_prefix('#') {
             let d = d.trim_start();
             if let Some(target) = d.strip_prefix("include") {
@@ -215,4 +192,60 @@ pub(crate) fn include_findings(src: &str, file: &str) -> Vec<Finding> {
         ));
     }
     out
+}
+
+/// One source line without its comments (a block comment may span lines:
+/// `in_comment` carries over), and the byte offset of its first
+/// non-blank character outside comments, `None` for a blank line.
+///
+/// The line is scanned as bytes, so a non-ASCII character in a comment or
+/// a literal is never split. String and character literals are copied
+/// whole: a `/*` or `//` inside one opens no comment (and so cannot hide
+/// the directive lines after it). A `'` right after a letter, digit or `_`
+/// is a digit separator (`1'000`), not a character literal.
+fn strip_comments(b: &[u8], in_comment: &mut bool) -> (Vec<u8>, Option<usize>) {
+    let mut line = Vec::new();
+    let mut first = None;
+    let mut quote: Option<u8> = None;
+    let mut j = 0;
+    while j < b.len() {
+        let rest = &b[j..];
+        // How many bytes this step consumes, and whether they are code.
+        let (n, code) = if *in_comment {
+            if rest.starts_with(b"*/") {
+                *in_comment = false;
+                (2, false)
+            } else {
+                (1, false)
+            }
+        } else if let Some(q) = quote {
+            if b[j] == b'\\' {
+                (rest.len().min(2), true)
+            } else {
+                if b[j] == q {
+                    quote = None;
+                }
+                (1, true)
+            }
+        } else if rest.starts_with(b"/*") {
+            *in_comment = true;
+            (2, false)
+        } else if rest.starts_with(b"//") {
+            break;
+        } else {
+            let separator = j > 0 && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_');
+            if b[j] == b'"' || (b[j] == b'\'' && !separator) {
+                quote = Some(b[j]);
+            }
+            (1, true)
+        };
+        if code {
+            if first.is_none() && !b[j].is_ascii_whitespace() {
+                first = Some(j);
+            }
+            line.extend_from_slice(&rest[..n]);
+        }
+        j += n;
+    }
+    (line, first)
 }

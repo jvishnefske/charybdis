@@ -147,7 +147,7 @@ fn items(cx: &mut Cx, f: &syn::File) -> Program {
     prelude_attrs(cx, f);
     let mut p = Program::default();
     let mut sigs: Vec<Sig> = Vec::new();
-    let mut impls: Vec<(String, Vec<Sig>)> = Vec::new();
+    let mut impls: Vec<(String, Vec<Sig>, Pos)> = Vec::new();
     let mut drops: Vec<(String, &syn::Block, Pos)> = Vec::new();
     let mut attrs: Vec<(String, &[syn::Attribute], Span)> = Vec::new();
     let mut saw_mod = false;
@@ -298,10 +298,10 @@ fn items(cx: &mut Cx, f: &syn::File) -> Program {
                                 ),
                             }
                         }
-                        if impls.iter().any(|(o, _)| *o == owner) {
+                        if impls.iter().any(|(o, _, _)| *o == owner) {
                             cx.rep(im.span(), "R-RS-ITEM", format!("a second `impl {owner}`"));
                         }
-                        impls.push((owner, ms));
+                        impls.push((owner, ms, pos(im.span())));
                     }
                     Some((None, path, _)) if path.is_ident("Drop") => match im.items.as_slice() {
                         [syn::ImplItem::Fn(f)]
@@ -348,14 +348,16 @@ fn items(cx: &mut Cx, f: &syn::File) -> Program {
         );
     }
     // Attach signatures so bodies can see every function and method.
-    for (owner, ms) in &impls {
+    for (owner, ms, at) in &impls {
         let Some(TypeDef::Struct { methods, .. }) = p.types.iter_mut().find(|t| t.name() == owner)
         else {
-            cx.rep(
-                Span::call_site(),
+            let f = finding(
+                &cx.file,
+                *at,
                 "R-RS-ITEM",
                 format!("`impl {owner}` of a type that is not a struct of the program"),
             );
+            cx.out.push(f);
             continue;
         };
         *methods = ms.iter().map(|s| s.func.clone()).collect();
@@ -385,7 +387,7 @@ fn items(cx: &mut Cx, f: &syn::File) -> Program {
         fn_bodies.push(read_body(cx, &skeleton, s));
     }
     let mut method_bodies = Vec::new();
-    for (owner, ms) in &impls {
+    for (owner, ms, _) in &impls {
         let bs: Vec<Block> = ms.iter().map(|s| read_body(cx, &skeleton, s)).collect();
         method_bodies.push((owner.clone(), bs));
     }
@@ -748,9 +750,7 @@ fn signature<'a>(
                 if pi.mutability.is_some() {
                     muts.insert(pi.ident.to_string());
                 }
-                {
-                    param_pos.push(pos(pi.ident.span()));
-                }
+                param_pos.push(pos(pi.ident.span()));
                 params.push(Param {
                     name: pi.ident.to_string(),
                     ty: t,
@@ -762,15 +762,9 @@ fn signature<'a>(
         syn::ReturnType::Default => Ty::Unit,
         syn::ReturnType::Type(_, t) => ty::ty(cx, t, &gnames)?,
     };
+    // `fn main` never gets here: [`items`] holds it to the fixed prelude.
     let name = if owner.is_none() && name == "cxx_main" {
         "main".to_string()
-    } else if owner.is_none() && name == "main" {
-        cx.rep(
-            sig.ident.span(),
-            "R-RS-PRELUDE",
-            "the program's main is `cxx_main`",
-        );
-        return None;
     } else {
         name
     };

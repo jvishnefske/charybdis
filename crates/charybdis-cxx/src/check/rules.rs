@@ -65,32 +65,6 @@ impl Cx {
     }
 }
 
-/// True when `e` borrows `r` mutably, calls a mutating method on it, or
-/// passes the reference `r` itself on to a call (where it may be
-/// reborrowed `&mut`). Reading through `r` (`r.f`, `r.v.len()`) is fine.
-fn reuses_mutably(e: &Expr, r: &str) -> bool {
-    let bare = |a: &Expr| matches!(&a.kind, ExprKind::Var(n) if n == r);
-    let mut hit = false;
-    each_expr(e, &mut |x| match &x.kind {
-        ExprKind::Borrow { mutable: true, e }
-        | ExprKind::SliceFrom {
-            e, mutable: true, ..
-        }
-        | ExprKind::SliceTo {
-            e, mutable: true, ..
-        } => hit |= root(e) == Some(r),
-        ExprKind::Call { args, .. }
-        | ExprKind::AssocCall { args, .. }
-        | ExprKind::CallLocal { args, .. } => hit |= args.iter().any(bare),
-        ExprKind::Method { recv, m, .. } => hit |= method_mutates(*m) && root(recv) == Some(r),
-        ExprKind::MethodCall { recv, args, .. } => {
-            hit |= root(recv) == Some(r) || args.iter().any(bare)
-        }
-        _ => {}
-    });
-    hit
-}
-
 fn is_place(e: &Expr) -> bool {
     matches!(
         e.kind,
@@ -1610,7 +1584,7 @@ impl Checker<'_, '_> {
                 self.walk(env, l, c);
                 self.walk(env, r, c);
                 if !matches!(op, BinOp::And | BinOp::Or) {
-                    self.order(&[l, r]);
+                    self.order(env, &[l, r], true);
                 }
             }
             ExprKind::Call { func, args } => {
@@ -1620,34 +1594,24 @@ impl Checker<'_, '_> {
                 self.args(env, args);
                 // A `&mut` reference passed to a shared-reference parameter
                 // is reborrowed shared, which other arguments may read.
-                let shared: Vec<bool> = env
-                    .p
-                    .function(func)
-                    .map(|f| {
-                        f.params
-                            .iter()
-                            .map(|q| {
-                                matches!(
-                                    q.ty,
-                                    Ty::Ref { mutable: false, .. }
-                                        | Ty::Slice { mutable: false, .. }
-                                        | Ty::Str
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let shared = shared_params(env.p.function(func).map(|f| &f.params[..]));
                 self.alias_with(env, &args.iter().collect::<Vec<_>>(), &shared);
-                self.order(&args.iter().collect::<Vec<_>>());
+                self.order(env, &args.iter().collect::<Vec<_>>(), false);
             }
-            ExprKind::AssocCall { args, .. } | ExprKind::CallLocal { args, .. } => {
+            ExprKind::AssocCall { ty, func, args } => {
+                self.args(env, args);
+                let shared = shared_params(env.method(ty, func).map(|f| &f.params[..]));
+                self.alias_with(env, &args.iter().collect::<Vec<_>>(), &shared);
+                self.order(env, &args.iter().collect::<Vec<_>>(), false);
+            }
+            ExprKind::CallLocal { args, .. } => {
                 self.args(env, args);
                 self.alias(env, &args.iter().collect::<Vec<_>>());
-                self.order(&args.iter().collect::<Vec<_>>());
+                self.order(env, &args.iter().collect::<Vec<_>>(), false);
             }
             ExprKind::Builtin { args, .. } => {
                 self.args(env, args);
-                self.order(&args.iter().collect::<Vec<_>>());
+                self.order(env, &args.iter().collect::<Vec<_>>(), true);
             }
             ExprKind::Method { recv, m, args } => {
                 let rc = match m {
@@ -1668,7 +1632,7 @@ impl Checker<'_, '_> {
                 }
                 if method_mutates(*m) {
                     self.mutable_place(env, recv);
-                    self.two_phase(recv, args);
+                    self.two_phase(env, recv, args);
                 }
                 if *m == Method::PopBack && cx != Cx::Place {
                     // Only the statement form `v.pop().unwrap();` exists.
@@ -1676,28 +1640,35 @@ impl Checker<'_, '_> {
                 }
                 let mut ops: Vec<&Expr> = vec![recv];
                 ops.extend(args.iter());
-                self.order(&ops);
+                self.order(env, &ops, !method_mutates(*m));
             }
             ExprKind::MethodCall { recv, method, args } => {
                 self.walk(env, recv, Cx::Place);
                 self.args(env, args);
-                let is_mut = env
+                let f = env
                     .type_of(recv)
                     .ok()
                     .and_then(|t| env.struct_of(&t))
-                    .and_then(|s| env.method(&s, method))
-                    .is_some_and(|f| f.receiver == Some(Receiver::Mut));
-                if is_mut {
-                    self.mutable_place(env, recv);
-                    self.two_phase(recv, args);
-                }
+                    .and_then(|s| env.method(&s, method));
+                let is_mut = f.is_some_and(|f| f.receiver == Some(Receiver::Mut));
                 if !is_place(recv) {
                     self.report(recv.pos, "R-CORE-TYPE", "a method is called on a place");
                 }
-                self.alias(env, &args.iter().collect::<Vec<_>>());
                 let mut ops: Vec<&Expr> = vec![recv];
                 ops.extend(args.iter());
-                self.order(&ops);
+                let shared = shared_params(f.map(|f| &f.params[..]));
+                if is_mut {
+                    self.mutable_place(env, recv);
+                    self.two_phase(env, recv, args);
+                    self.alias_with(env, &ops[1..], &shared);
+                } else {
+                    // The receiver is borrowed shared before the arguments
+                    // run, as by a shared-reference parameter.
+                    let mut shared = shared;
+                    shared.insert(0, true);
+                    self.alias_with(env, &ops, &shared);
+                }
+                self.order(env, &ops, false);
             }
             ExprKind::Borrow { mutable, e: x } => {
                 if *mutable {
@@ -1782,14 +1753,18 @@ impl Checker<'_, '_> {
                 for (_, v) in fields {
                     self.walk(env, v, Cx::Init);
                 }
-                self.order(&fields.iter().map(|(_, v)| v).collect::<Vec<_>>());
+                self.order(
+                    env,
+                    &fields.iter().map(|(_, v)| v).collect::<Vec<_>>(),
+                    true,
+                );
             }
             ExprKind::ArrayLit { elem, elems } | ExprKind::VecLit { elem, elems } => {
                 self.wf(env, elem, pos, false);
                 for v in elems {
                     self.walk(env, v, Cx::Value);
                 }
-                self.order(&elems.iter().collect::<Vec<_>>());
+                self.order(env, &elems.iter().collect::<Vec<_>>(), true);
             }
             ExprKind::ArrayRepeat { elem, value, .. } => {
                 self.wf(env, elem, pos, false);
@@ -1799,7 +1774,7 @@ impl Checker<'_, '_> {
                 self.wf(env, elem, pos, false);
                 self.walk(env, value, Cx::Value);
                 self.walk(env, count, Cx::Value);
-                self.order(&[value, count]);
+                self.order(env, &[value, count], true);
             }
             ExprKind::None_(t) => self.wf(env, t, pos, false),
             ExprKind::StringFrom(x)
@@ -1839,29 +1814,15 @@ impl Checker<'_, '_> {
 
     /// [`Self::alias`], where `shared[i]` says argument `i` is bound to a
     /// shared reference (a place of `&mut` type passed there is a shared
-    /// reborrow, not a mutable borrow).
+    /// reborrow, not a mutable borrow). Besides the arguments borrowed
+    /// mutably themselves, an argument whose nested call mutates a
+    /// variable ([`Self::mut_roots`]) conflicts with every other argument
+    /// that mentions it: Rust rejects the borrow (`k(&x, h(&mut x))`), or
+    /// reads before the call where C++ may read after (`k(x, h(&mut x))`).
     fn alias_with(&mut self, env: &Env, args: &[&Expr], shared: &[bool]) {
         for (i, a) in args.iter().enumerate() {
+            let shared_i = shared.get(i).copied().unwrap_or(false);
             let r = match &a.kind {
-                _ if shared.get(i).copied().unwrap_or(false) && is_place(a) => {
-                    // Other arguments may read the root, but must not pass
-                    // it on to a call or borrow it mutably while the shared
-                    // reborrow is held.
-                    if let Some(r) = root(a) {
-                        for (j, b) in args.iter().enumerate() {
-                            if i != j && reuses_mutably(b, r) {
-                                self.report(
-                                    b.pos,
-                                    "R-CORE-ALIAS",
-                                    format!(
-                                        "`{r}` is reborrowed by another argument of this call while this one uses it"
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                    None
-                }
                 ExprKind::Borrow { mutable: true, e }
                 | ExprKind::SliceFrom {
                     e, mutable: true, ..
@@ -1869,28 +1830,120 @@ impl Checker<'_, '_> {
                 | ExprKind::SliceTo {
                     e, mutable: true, ..
                 } => root(e),
-                _ if is_place(a) => match env.type_of(a) {
+                _ if !shared_i && is_place(a) => match env.type_of(a) {
                     Ok(Ty::Ref { mutable: true, .. } | Ty::Slice { mutable: true, .. }) => root(a),
                     _ => None,
                 },
                 _ => None,
             };
-            let Some(r) = r else { continue };
-            for (j, b) in args.iter().enumerate() {
-                if i != j && mentions(b, r) {
+            if let Some(r) = r {
+                for (j, b) in args.iter().enumerate() {
+                    if i != j && mentions(b, r) {
+                        self.report(
+                            b.pos,
+                            "R-CORE-ALIAS",
+                            format!("`{r}` is borrowed mutably by another argument of this call"),
+                        );
+                    }
+                }
+            }
+            for r in self.mut_roots(env, a) {
+                if args
+                    .iter()
+                    .enumerate()
+                    .any(|(j, b)| i != j && mentions(b, r))
+                {
                     self.report(
-                        b.pos,
+                        a.pos,
                         "R-CORE-ALIAS",
-                        format!("`{r}` is borrowed mutably by another argument of this call"),
+                        format!(
+                            "this argument mutates `{r}`, which another argument of this call uses"
+                        ),
                     );
                 }
             }
         }
     }
 
+    /// The variables a call inside `e` may mutate: the root of a `&mut`
+    /// borrow or subslice passed to it, the receiver of a mutating method
+    /// or of a `&mut self` method, and a `&mut` reference or slice passed
+    /// on to a parameter that is not a shared reference. Each root once.
+    fn mut_roots<'e>(&self, env: &Env, e: &'e Expr) -> BTreeSet<&'e str> {
+        let mut out = BTreeSet::new();
+        each_expr(e, &mut |x| {
+            let (args, params): (&[Expr], Option<Vec<&Ty>>) = match &x.kind {
+                ExprKind::Call { func, args } => (
+                    args,
+                    env.p
+                        .function(func)
+                        .map(|f| f.params.iter().map(|q| &q.ty).collect()),
+                ),
+                ExprKind::AssocCall { ty, func, args } => (
+                    args,
+                    env.method(ty, func)
+                        .map(|f| f.params.iter().map(|q| &q.ty).collect()),
+                ),
+                ExprKind::CallLocal { func, args } => (
+                    args,
+                    env.lookup(func)
+                        .and_then(|l| l.closure.as_ref())
+                        .map(|(ps, _)| ps.iter().collect()),
+                ),
+                ExprKind::MethodCall { recv, method, args } => {
+                    let f = env
+                        .type_of(recv)
+                        .ok()
+                        .and_then(|t| env.struct_of(&t))
+                        .and_then(|s| env.method(&s, method));
+                    if f.is_none_or(|f| f.receiver == Some(Receiver::Mut)) {
+                        out.extend(root(recv));
+                    }
+                    (args, f.map(|f| f.params.iter().map(|q| &q.ty).collect()))
+                }
+                ExprKind::Method { recv, m, args } => {
+                    if method_mutates(*m) {
+                        out.extend(root(recv));
+                    }
+                    (args, None)
+                }
+                _ => return,
+            };
+            for (k, a) in args.iter().enumerate() {
+                match &a.kind {
+                    ExprKind::Borrow { mutable: true, e }
+                    | ExprKind::SliceFrom {
+                        e, mutable: true, ..
+                    }
+                    | ExprKind::SliceTo {
+                        e, mutable: true, ..
+                    } => out.extend(root(e)),
+                    ExprKind::Var(n)
+                        if env.lookup(n).is_some_and(|l| {
+                            matches!(
+                                l.ty,
+                                Ty::Ref { mutable: true, .. } | Ty::Slice { mutable: true, .. }
+                            )
+                        }) =>
+                    {
+                        let to_shared = params
+                            .as_ref()
+                            .and_then(|p| p.get(k))
+                            .is_some_and(|t| shared_ty(t));
+                        if !to_shared {
+                            out.insert(n.as_str());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        out
+    }
+
     /// A call that mutates its receiver may read the receiver in its
     /// arguments (two-phase borrows), not borrow or mutate it.
-    fn two_phase(&mut self, recv: &Expr, args: &[Expr]) {
+    fn two_phase(&mut self, env: &Env, recv: &Expr, args: &[Expr]) {
         let Some(r) = root(recv) else { return };
         for a in args {
             let mut bad = None;
@@ -1910,6 +1963,10 @@ impl Checker<'_, '_> {
                     bad = Some(x.pos);
                 }
             });
+            if bad.is_none() && self.mut_roots(env, a).contains(r) {
+                // `v.push(h(v))`, a `&mut` reference passed on.
+                bad = Some(a.pos);
+            }
             if let Some(p) = bad {
                 self.report(
                     p,
@@ -1920,8 +1977,12 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// §6.4: if one operand has an effect, no other can abort or have one.
-    fn order(&mut self, ops: &[&Expr]) {
+    /// §6.4: if one operand has an effect, no other can abort or have one;
+    /// with `reads`, no other may mention a variable that one mutates
+    /// (`x + h(&mut x)`: Rust reads `x` first, C++ in either order). The
+    /// operands of a call leave `reads` to [`Self::alias_with`], those of
+    /// a mutating method to [`Self::two_phase`].
+    fn order(&mut self, env: &Env, ops: &[&Expr], reads: bool) {
         if ops.len() < 2 {
             return;
         }
@@ -1941,7 +2002,48 @@ impl Checker<'_, '_> {
                 return;
             }
         }
+        if !reads {
+            return;
+        }
+        for (i, o) in ops.iter().enumerate() {
+            for r in self.mut_roots(env, o) {
+                if let Some((_, b)) = ops
+                    .iter()
+                    .enumerate()
+                    .find(|(j, b)| *j != i && mentions(b, r))
+                {
+                    self.report(
+                        b.pos,
+                        "R-CORE-ORDER",
+                        format!(
+                            "this operand uses `{r}`, which another operand mutates: their order \
+                             differs between Rust and C++ (bind one with `let` first)"
+                        ),
+                    );
+                    return;
+                }
+            }
+        }
     }
+}
+
+/// For each parameter of a callee (none when it is not known), whether it
+/// is a shared reference, slice or `&str`.
+fn shared_params(params: Option<&[crate::core::Param]>) -> Vec<bool> {
+    params
+        .unwrap_or_default()
+        .iter()
+        .map(|q| shared_ty(&q.ty))
+        .collect()
+}
+
+/// A shared reference, slice or `&str`: what a `&mut` reference passed
+/// there is reborrowed as.
+fn shared_ty(t: &Ty) -> bool {
+    matches!(
+        t,
+        Ty::Ref { mutable: false, .. } | Ty::Slice { mutable: false, .. } | Ty::Str
+    )
 }
 
 fn type_pos(t: &TypeDef) -> Pos {

@@ -382,8 +382,8 @@ impl<'p> Pr<'p> {
             StmtKind::Expr(e) => {
                 let _ = writeln!(s, "{};", self.expr(e).text);
             }
-            StmtKind::If { .. } => {
-                s.push_str(&self.if_chain(st));
+            StmtKind::If { cond, then, els } => {
+                s.push_str(&self.if_chain(cond, then, els.as_ref()));
                 s.push('\n');
             }
             StmtKind::While { cond, body } => {
@@ -486,19 +486,16 @@ impl<'p> Pr<'p> {
             .unwrap_or_else(|| "Unknown".into())
     }
 
-    fn if_chain(&self, st: &Stmt) -> String {
-        let StmtKind::If { cond, then, els } = &st.kind else {
-            return String::new();
-        };
+    fn if_chain(&self, cond: &Expr, then: &Block, els: Option<&Block>) -> String {
         let mut s = format!("if {} {}", self.cond(cond), self.block(then));
         if let Some(e) = els {
             match e.stmts.as_slice() {
-                [only @ Stmt {
-                    kind: StmtKind::If { .. },
+                [Stmt {
+                    kind: StmtKind::If { cond, then, els },
                     ..
                 }] => {
                     s.push_str(" else ");
-                    s.push_str(&self.if_chain(only));
+                    s.push_str(&self.if_chain(cond, then, els.as_ref()));
                 }
                 _ => {
                     s.push_str(" else ");
@@ -742,7 +739,7 @@ impl<'p> Pr<'p> {
             ExprKind::Variant { enum_name, variant } => {
                 Text::new(format!("{enum_name}::{variant}"), P_POSTFIX)
             }
-            ExprKind::Cond { .. } => Text::new(self.cond_expr(e), P_CLOSED),
+            ExprKind::Cond { c, t, f } => Text::new(self.cond_expr(c, t, f), P_CLOSED),
             ExprKind::SelfRef => Text::new("self".into(), P_POSTFIX),
             ExprKind::BoxNew { e: x, .. } => {
                 Text::new(format!("Box::new({})", self.expr(x).text), P_POSTFIX)
@@ -782,12 +779,9 @@ impl<'p> Pr<'p> {
         t
     }
 
-    fn cond_expr(&self, e: &Expr) -> String {
-        let ExprKind::Cond { c, t, f } = &e.kind else {
-            return self.expr(e).text;
-        };
+    fn cond_expr(&self, c: &Expr, t: &Expr, f: &Expr) -> String {
         let els = match &f.kind {
-            ExprKind::Cond { .. } => self.cond_expr(f),
+            ExprKind::Cond { c, t, f } => self.cond_expr(c, t, f),
             _ => format!("{{ {} }}", self.expr(f).text),
         };
         format!("if {} {{ {} }} else {els}", self.cond(c), self.expr(t).text)
