@@ -271,6 +271,7 @@ pass_tests! {
     for_loops => "for",
     incdec => "incdec",
     default_args => "default-args",
+    overloads => "overloads",
     casts => "casts",
     arith => "arith",
     int_types => "int-types",
