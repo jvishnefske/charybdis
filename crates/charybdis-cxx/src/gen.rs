@@ -213,6 +213,7 @@ pub fn program_with(seed: u64, cfg: &Config) -> Program {
         ret: Ty::Unit,
         is_main: false,
         callable: 0,
+        inferred: Vec::new(),
     };
     g.consts();
     g.types();
@@ -377,6 +378,9 @@ struct Gen {
     is_main: bool,
     /// The functions the current body may call: `sigs[..callable]`.
     callable: usize,
+    /// `i32` loop variables of ranges with literal bounds: Rust infers
+    /// their type (see [`Gen::anchored`]).
+    inferred: Vec<String>,
 }
 
 const ALL_INTS: [Int; 9] = Int::ALL;
@@ -821,6 +825,42 @@ impl Gen {
         self.bind(Ty::Int(t), e)
     }
 
+    /// A non-literal integer expression whose type Rust knows without
+    /// looking at the context: for the receiver of a `wrapping_*` method
+    /// and the operand of a cast. Canonical Rust writes `i32` literals
+    /// without a suffix, so an `i32` expression built only from literals
+    /// (or from a `for` variable over a range with literal bounds) has an
+    /// inferred type, and rustc infers it from there: a method on it is
+    /// error E0689 (`(8 >> 2).wrapping_add(x)`), and a cast makes it the
+    /// cast's target type (`(!(-2)) as usize` negates a `usize`, E0600;
+    /// with other values it silently changes the arithmetic). So an `i32`
+    /// one is a read of a variable with a declared type, or a fresh typed
+    /// local; other types have suffixed literals and need no care.
+    fn anchored(&mut self, t: Int, depth: u32) -> Expr {
+        if t != Int::I32 {
+            return self.int_nonlit(t, depth);
+        }
+        if self.rng.chance(700) {
+            if let Some(r) = self.typed_read(t, depth) {
+                return r;
+            }
+        }
+        let e = self.int_expr(t, depth);
+        self.bind(Ty::Int(t), e)
+    }
+
+    /// A read of a visible integer of type `t` whose type Rust knows (not
+    /// an `i32` range variable, see [`Gen::anchored`]).
+    fn typed_read(&mut self, t: Int, depth: u32) -> Option<Expr> {
+        let mut ps = self.paths_of(false, &Ty::Int(t));
+        ps.retain(|p| !self.inferred.contains(&p.root));
+        if ps.is_empty() {
+            return None;
+        }
+        let p = self.rng.pick(&ps).clone();
+        Some(self.materialize(&p, false, depth))
+    }
+
     fn int_expr(&mut self, t: Int, depth: u32) -> Expr {
         if depth == 0 {
             return match self.read(&Ty::Int(t), 0) {
@@ -871,7 +911,7 @@ impl Gen {
                 }
             }
             4 => {
-                let recv = self.int_nonlit(t, d);
+                let recv = self.anchored(t, d);
                 if self.rng.chance(200) {
                     method(recv, Method::WrappingNeg, vec![])
                 } else {
@@ -886,12 +926,12 @@ impl Gen {
             }
             5 => {
                 let s = self.int_ty();
-                let e = self.int_nonlit(s, d);
+                let e = self.anchored(s, d);
                 cast(CastKind::As, t, e)
             }
             6 => {
                 let s = self.int_ty();
-                let e = self.int_nonlit(s, d);
+                let e = self.anchored(s, d);
                 let e = if self.risky() {
                     e
                 } else {
@@ -1556,7 +1596,7 @@ impl Gen {
         let mut parts = Vec::new();
         for _ in 0..3 {
             let t = self.int_ty();
-            if let Some(r) = self.read(&Ty::Int(t), 1) {
+            if let Some(r) = self.typed_read(t, 1) {
                 parts.push(cast(CastKind::As, Int::I64, r));
             }
         }
@@ -1937,6 +1977,9 @@ impl Gen {
             };
             (t, lit(t, a), lit(t, b), bound)
         };
+        if t == Int::I32 {
+            self.inferred.push(name.clone());
+        }
         let body = self.in_loop(|g| {
             g.push_scope();
             g.declare(Var {
