@@ -1,0 +1,8 @@
+char from 1000: 232
+half(65000) = 32500
+widen_sum = 4000000000
+back to int = -294967296
+promoted 300 wrapped 44
+unsigned from -5: 4294967291
+long from unsigned: 4294967291
+exit: 0

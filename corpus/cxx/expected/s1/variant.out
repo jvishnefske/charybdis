@@ -1,0 +1,12 @@
+circle r=10
+628
+rect 3x4
+24
+tri base=6
+30
+rect 1x1
+2
+684
+tri base=2
+tri base=2
+exit: 4

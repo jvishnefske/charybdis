@@ -1,0 +1,12 @@
+max i32: 7
+max u8: 200
+max i64: -9
+clamp: 100
+clamp u16: 10
+gcd u64: 21
+gcd i32: 6
+gcd usize: 12
+pow i64: 205891132094649
+pow u8: 128
+pow i8: -128
+exit: 0

@@ -1,0 +1,9 @@
+node 50
+node 40
+node 30
+node 20
+node 10
+sum 150
+1 1 2 3 5 8 13 21 
+one 42
+exit: 0
