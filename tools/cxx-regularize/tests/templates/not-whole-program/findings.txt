@@ -1,0 +1,1 @@
+input.cpp:7:25: [RW-CXX-TEMPLATES] template 'absOf' kept unconstrained: it has external linkage and other translation units may instantiate it

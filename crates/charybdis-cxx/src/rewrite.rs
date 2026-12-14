@@ -22,6 +22,7 @@ pub const PASSES: &[&str] = &[
     "casts",
     "arith",
     "int-types",
+    "templates",
 ];
 
 /// The environment variable naming the tool's executable.
