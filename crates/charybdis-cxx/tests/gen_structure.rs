@@ -1574,6 +1574,19 @@ impl<'a> Checker<'a> {
                 Ty::Array(e, _) | Ty::Vec(e) => self.expect(e, elem, "slice element"),
                 t => Err(format!("slice argument from {t:?}")),
             },
+            // A `&mut T` reference passed on where `&T` is expected: Rust
+            // reborrows it shared, C++ binds a `const T&` to it.
+            (
+                Ty::Ref {
+                    inner: w,
+                    mutable: false,
+                },
+                ExprKind::Var(_),
+                Ty::Ref {
+                    inner: g,
+                    mutable: true,
+                },
+            ) => self.expect(g, w, "reference argument"),
             _ => Err(format!("argument of type {got:?} for {want:?}")),
         }
     }

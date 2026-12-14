@@ -34,7 +34,8 @@ commit that last changed this file, with Scylla `416af8c` and rustc 1.96.1.
   find the slice of a C project that can become safe Rust through Scylla,
   regularize exactly that slice, and prove it. Time-box it with one
   external benchmark (below). Drop whole-project translation of arbitrary
-  C, C++, and the solver crate from the near-term plan.
+  C, C++, and the solver crate from the near-term plan. (The C++ part is
+  superseded: see the end of the roadmap.)
 
 ## PMF
 
@@ -388,6 +389,14 @@ records.
    command the user supplies on both, compare.
 8. **Solver-backed proofs**, as described above, once a slice needs them.
 
-Not on the roadmap: C++ (Scylla reads C only, and transpiler5 covers that
-ground), whole-program translation of applications, and optimization
-backends without a posed problem.
+Not on the roadmap: whole-program translation of applications, and
+optimization backends without a posed problem.
+
+**C++: superseded (2026-12-14).** This evaluation first dropped C++
+("Scylla reads C only, and transpiler5 covers that ground", and in the
+recommendation above). The owner then chose this repository for a C++
+track that does not go through Scylla at all: a subset of C++ that is a
+bijection onto a subset of safe Rust, and a LibTooling rewriter into it.
+It is specified in [bijection.md](bijection.md), its passes are in
+[cxx-passes.md](cxx-passes.md), and its numbers are in the README. The C
+track above is unchanged.

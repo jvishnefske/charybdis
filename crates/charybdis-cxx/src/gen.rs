@@ -2553,6 +2553,10 @@ pub fn law_l1(seed: u64) -> Result<(), String> {
         ));
     }
     let rs = crate::rust_print::print(&p);
+    // L4: no `unsafe` token, no `allow` beyond the prelude.
+    if let Err(why) = crate::ledger::l4(&rs) {
+        return Err(format!("seed {seed}: L4 fails ({why})\n--- Rust ---\n{rs}"));
+    }
     match crate::rust_parse::parse(&rs, "generated.rs") {
         Ok(q) if q == p => {}
         Ok(q) => {

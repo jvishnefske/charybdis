@@ -10,7 +10,8 @@
 //! 3. imports the rewritten program (`subset`: `in`, or `out` with the first
 //!    finding's rule in `blocker`);
 //! 4. prints its Rust (φ), builds it with rustc and runs it (`rust`: `same`,
-//!    `WRONG`, `rustc-fail`; L2);
+//!    `WRONG`, `rustc-fail`; L2), after checking it has no `unsafe` token and no
+//!    `allow` beyond the prelude (`UNSAFE` otherwise; L4);
 //! 5. checks both round trips byte for byte and that the canonical C++
 //!    behaves like the original (`l1`: `ok`, `FAIL`, `WRONG-CANON`).
 //!
@@ -83,6 +84,9 @@ impl Row {
     pub fn unrecordable(&self) -> Option<String> {
         if self.reg == "MISCOMPILE" {
             return Some("the rewritten C++ behaves differently from the original".into());
+        }
+        if self.rust == "UNSAFE" {
+            return Some("the Rust has an `unsafe` token or an extra `allow` (L4)".into());
         }
         if self.rust == "WRONG" {
             return Some("the Rust behaves differently from the original (L2)".into());
@@ -228,8 +232,14 @@ pub fn run_program(group: &str, src: &Path, work: &Path) -> Row {
         }
     };
 
-    // 4. φ, rustc, run, compare (L2).
+    // 4. φ, rustc, run, compare (L2). L4 first: no `unsafe` token, and no
+    // lint allowed beyond the prelude's.
     let rust = rust_print::print(&core);
+    if let Err(why) = l4(&rust) {
+        row.rust = "UNSAFE".into();
+        row.blocker = why;
+        return row;
+    }
     match harness::build_rust(&rust, &work.join("rust")) {
         Ok(exe) => {
             let o = harness::run(&exe, &[], RUN_LIMIT);
@@ -259,6 +269,24 @@ pub fn run_program(group: &str, src: &Path, work: &Path) -> Row {
         }
     };
     row
+}
+
+/// L4 on one Rust output: no `unsafe` token anywhere, and no `allow` other
+/// than the prelude's single `#![allow(arithmetic_overflow,
+/// unconditional_panic)]`.
+pub fn l4(rust: &str) -> Result<(), String> {
+    let words = rust.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+    if words.into_iter().any(|w| w == "unsafe") {
+        return Err("unsafe-token".into());
+    }
+    let allows = rust.matches("allow(").count();
+    let prelude = rust
+        .matches("#![allow(arithmetic_overflow, unconditional_panic)]")
+        .count();
+    if allows != 1 || prelude != 1 {
+        return Err("extra-allow".into());
+    }
+    Ok(())
 }
 
 /// The programs of a corpus group, sorted.
@@ -446,6 +474,7 @@ mod tests {
         for (field, bad) in [
             ("reg", "MISCOMPILE"),
             ("rust", "WRONG"),
+            ("rust", "UNSAFE"),
             ("l1", "FAIL"),
             ("l1", "WRONG-CANON"),
         ] {
@@ -457,6 +486,17 @@ mod tests {
             }
             assert!(r.unrecordable().is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn l4_finds_unsafe_and_extra_allows() {
+        let ok = "#![allow(arithmetic_overflow, unconditional_panic)]\nfn f() {}\n";
+        assert!(l4(ok).is_ok());
+        assert!(l4(&format!("{ok}fn g() {{ unsafe {{}} }}")).is_err());
+        assert!(l4(&format!("{ok}#[allow(dead_code)]\nfn g() {{}}")).is_err());
+        assert!(l4("fn f() {}").is_err());
+        // A word that merely contains it is no token.
+        assert!(l4(&format!("{ok}fn not_unsafe_x() {{}}")).is_ok());
     }
 
     #[test]
