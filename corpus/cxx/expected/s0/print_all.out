@@ -1,0 +1,23 @@
+-8 8
+-16 16
+-32 32
+-64 64
+8 80
+16 1600
+32 3200
+64 6400
+7 700
+true false
+literal line
+escapes: \ " 	|
+a view / a view
+a string / a string
+a string
+404 false not found
+not found
+-101
+-1
+1
+true
+
+exit: 0
