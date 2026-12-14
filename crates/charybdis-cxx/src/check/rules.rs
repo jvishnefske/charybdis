@@ -17,6 +17,7 @@ pub(super) fn check_program(p: &Program, file: &str) -> Vec<Finding> {
         file,
         out: Vec::new(),
         ctor_of: None,
+        effects: Effects::of(p),
     };
     c.items();
     c.out
@@ -28,6 +29,8 @@ struct Checker<'p, 'f> {
     out: Vec<Finding>,
     /// While checking the body of the constructor `new` of a struct.
     ctor_of: Option<String>,
+    /// Which functions can print or mutate, for R-CORE-ORDER.
+    effects: Effects,
 }
 
 /// What encloses a statement, for `break` and `continue`.
@@ -82,7 +85,9 @@ pub(super) fn root(e: &Expr) -> Option<&str> {
         ExprKind::Field { e, .. }
         | ExprKind::Index { e, .. }
         | ExprKind::Unbox(e)
-        | ExprKind::Deref(e) => root(e),
+        | ExprKind::Deref(e)
+        | ExprKind::SliceFrom { e, .. }
+        | ExprKind::SliceTo { e, .. } => root(e),
         _ => None,
     }
 }
@@ -238,24 +243,96 @@ fn method_mutates(m: Method) -> bool {
     )
 }
 
-/// A call that can print or mutate (§6.4).
-fn effectful(e: &Expr) -> bool {
-    let mut hit = false;
-    each_expr(e, &mut |x| {
-        if is_effect(x) {
-            hit = true
-        }
-    });
-    hit
+/// The functions and methods of a program that can print or mutate what
+/// their caller sees (§6.4): they print, take a `&mut` reference, slice or
+/// receiver, or call one that does. Methods are keyed `S::m`; a method
+/// call whose receiver type is not resolved here counts as effectful when
+/// any method of that name does.
+struct Effects {
+    keys: BTreeSet<String>,
+    methods: BTreeSet<String>,
 }
 
-fn is_effect(x: &Expr) -> bool {
+impl Effects {
+    fn of(p: &Program) -> Effects {
+        let mut all: Vec<(String, &Function)> = p.fns.iter().map(|f| (f.name.clone(), f)).collect();
+        for t in &p.types {
+            if let TypeDef::Struct { name, methods, .. } = t {
+                for m in methods {
+                    all.push((format!("{name}::{}", m.name), m));
+                }
+            }
+        }
+        let mut e = Effects {
+            keys: BTreeSet::new(),
+            methods: BTreeSet::new(),
+        };
+        loop {
+            let before = e.keys.len();
+            for (k, f) in &all {
+                if e.keys.contains(k) {
+                    continue;
+                }
+                let direct = f.receiver == Some(Receiver::Mut)
+                    || f.params.iter().any(|q| {
+                        matches!(
+                            q.ty,
+                            Ty::Ref { mutable: true, .. } | Ty::Slice { mutable: true, .. }
+                        )
+                    });
+                let mut hit = direct;
+                each_block_expr(&f.body, &mut |x| {
+                    if e.is_effect(x) {
+                        hit = true;
+                    }
+                });
+                if hit {
+                    e.keys.insert(k.clone());
+                    if let Some((_, m)) = k.split_once("::") {
+                        e.methods.insert(m.to_string());
+                    }
+                }
+            }
+            if e.keys.len() == before {
+                return e;
+            }
+        }
+    }
+
+    /// True for a call that can print or mutate.
+    fn is_effect(&self, x: &Expr) -> bool {
+        match &x.kind {
+            ExprKind::Call { func, .. } => self.keys.contains(func),
+            ExprKind::AssocCall { ty, func, .. } => self.keys.contains(&format!("{ty}::{func}")),
+            ExprKind::MethodCall { method, .. } => self.methods.contains(method),
+            // A closure prints or not; it cannot mutate what it captures.
+            ExprKind::CallLocal { .. } => true,
+            ExprKind::Builtin { f, .. } => *f != Builtin::Abort,
+            ExprKind::Method { m, .. } => method_mutates(*m),
+            _ => false,
+        }
+    }
+
+    /// True when `e` contains a call that can print or mutate.
+    fn effectful(&self, e: &Expr) -> bool {
+        let mut hit = false;
+        each_expr(e, &mut |x| {
+            if self.is_effect(x) {
+                hit = true
+            }
+        });
+        hit
+    }
+}
+
+/// Any call, abort and mutating method: what may abort or have an effect.
+fn is_call(x: &Expr) -> bool {
     match &x.kind {
         ExprKind::Call { .. }
         | ExprKind::MethodCall { .. }
         | ExprKind::AssocCall { .. }
-        | ExprKind::CallLocal { .. } => true,
-        ExprKind::Builtin { .. } => true,
+        | ExprKind::CallLocal { .. }
+        | ExprKind::Builtin { .. } => true,
         ExprKind::Method { m, .. } => method_mutates(*m),
         _ => false,
     }
@@ -265,7 +342,7 @@ fn is_effect(x: &Expr) -> bool {
 fn hazardous(e: &Expr) -> bool {
     let mut hit = false;
     each_expr(e, &mut |x| {
-        let h = is_effect(x)
+        let h = is_call(x)
             || match &x.kind {
                 ExprKind::Binary { op, .. } => matches!(
                     op,
@@ -475,7 +552,15 @@ impl Checker<'_, '_> {
                             ),
                         );
                     }
-                    if env.has_drop(&f.ty) {
+                    // One field may hold a value with a destructor, by
+                    // value, in a struct with its own destructor (which
+                    // then derives nothing): C++ destroys members in
+                    // reverse order and Rust in order, so one is the most
+                    // both agree on, and a deriving struct would need the
+                    // field to be `Clone` and `Debug`.
+                    let droppers = fields.iter().filter(|g| env.has_drop(&g.ty)).count();
+                    let allowed = drop.is_some() && droppers == 1 && matches!(f.ty, Ty::Named(_));
+                    if env.has_drop(&f.ty) && !allowed {
                         self.report(
                             *pos,
                             "R-CORE-DROP",
@@ -743,20 +828,18 @@ impl Checker<'_, '_> {
                         name == owner
                             && fields.iter().all(|(_, v)| {
                                 let mut only_params = true;
-                                each_expr(v, &mut |x| match &x.kind {
-                                    ExprKind::Var(n) => {
+                                // Calls are fine: C++ runs member
+                                // initialisers in declaration order, Rust
+                                // struct fields in written order, and both
+                                // orders are the fields'.
+                                each_expr(v, &mut |x| {
+                                    if let ExprKind::Var(n) = &x.kind {
                                         if !f.params.iter().any(|q| &q.name == n)
                                             && !self.p.consts.iter().any(|c| &c.name == n)
                                         {
                                             only_params = false
                                         }
                                     }
-                                    ExprKind::Call { .. }
-                                    | ExprKind::MethodCall { .. }
-                                    | ExprKind::AssocCall { .. }
-                                    | ExprKind::Builtin { .. }
-                                    | ExprKind::CallLocal { .. } => only_params = false,
-                                    _ => {}
                                 });
                                 only_params
                             })
@@ -1198,7 +1281,11 @@ impl Checker<'_, '_> {
                     format!("a `for` loop over {}", show(&t)),
                 ),
             }
-            if kind == ForEachKind::Mut {
+            let mut_subslice = matches!(
+                iter.kind,
+                ExprKind::SliceFrom { mutable: true, .. } | ExprKind::SliceTo { mutable: true, .. }
+            );
+            if kind == ForEachKind::Mut && !mut_subslice {
                 if !is_place(iter) {
                     self.report(iter.pos, "R-CORE-MUT", "`iter_mut()` of a temporary");
                 } else {
@@ -1611,10 +1698,10 @@ impl Checker<'_, '_> {
                 if !is_place(x) {
                     self.report(pos, "R-CORE-CLONE", "`.clone()` of a temporary");
                 }
-                if let ExprKind::Deref(_) = x.kind {
-                    self.report(pos, "R-CORE-DEREF", "write `r.clone()`, not `(*r).clone()`");
-                } else {
-                    self.walk(env, x, Cx::Place);
+                match &x.kind {
+                    // `r.clone()` through a reference is `Clone(Deref(r))`.
+                    ExprKind::Deref(r) => self.walk(env, r, Cx::Place),
+                    _ => self.walk(env, x, Cx::Place),
                 }
             }
             ExprKind::Move(x) => {
@@ -1644,8 +1731,11 @@ impl Checker<'_, '_> {
                         format!("`{name}` has a constructor: write `{name}::new(..)`"),
                     );
                 }
+                // A field initialiser constructs the field in place in C++
+                // and moves into it in Rust: a fresh value with a
+                // destructor is fine there, as in a `let`.
                 for (_, v) in fields {
-                    self.walk(env, v, Cx::Value);
+                    self.walk(env, v, Cx::Init);
                 }
                 self.order(&fields.iter().map(|(_, v)| v).collect::<Vec<_>>());
             }
@@ -1758,7 +1848,7 @@ impl Checker<'_, '_> {
         if ops.len() < 2 {
             return;
         }
-        let eff: Vec<bool> = ops.iter().map(|o| effectful(o)).collect();
+        let eff: Vec<bool> = ops.iter().map(|o| self.effects.effectful(o)).collect();
         if !eff.iter().any(|b| *b) {
             return;
         }
@@ -1889,6 +1979,8 @@ fn mutable(env: &Env, e: &Expr) -> Result<(), String> {
 
 /// Whether the place `e` may be moved from.
 fn movable(env: &Env, e: &Expr) -> Result<(), String> {
+    // C++ moves with `std::move(x)` of a variable; a field, element or
+    // dereference is moved only by moving the variable that holds it.
     match &e.kind {
         ExprKind::Var(n) => match env.lookup(n) {
             Some(l) if matches!(l.kind, LocalKind::Let | LocalKind::Param) && !l.ty.is_view() => {
@@ -1896,22 +1988,7 @@ fn movable(env: &Env, e: &Expr) -> Result<(), String> {
             }
             _ => Err(format!("`{n}` cannot be moved from")),
         },
-        ExprKind::Field { e: b, .. } => {
-            let t = env.type_of(b).map_err(|x| x.msg)?;
-            if let Ty::Named(s) = &t {
-                if let Some(TypeDef::Struct { drop: Some(_), .. }) = env.p.type_def(s) {
-                    return Err(format!(
-                        "`{s}` has a destructor; its fields cannot be moved"
-                    ));
-                }
-            } else {
-                return Err("a move out of a borrowed value".into());
-            }
-            movable(env, b)
-        }
-        ExprKind::Unbox(b) => movable(env, b),
-        ExprKind::Index { .. } => Err("a move out of an index (Rust forbids it)".into()),
-        _ => Err("a move out of a borrowed value or a temporary".into()),
+        _ => Err("only a variable is moved (clone the part, or move the whole)".into()),
     }
 }
 

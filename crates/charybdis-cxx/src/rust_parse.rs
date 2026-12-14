@@ -137,6 +137,8 @@ struct Sig<'a> {
     body: &'a syn::Block,
     /// Parameters declared `mut`.
     muts: BTreeSet<String>,
+    /// Where each parameter's name is.
+    param_pos: Vec<Pos>,
     owner: Option<String>,
 }
 
@@ -400,6 +402,7 @@ fn items(cx: &mut Cx, f: &syn::File) -> Program {
             },
             body: b,
             muts: BTreeSet::new(),
+            param_pos: vec![],
             owner: Some(owner.clone()),
         };
         drop_bodies.push((owner.clone(), read_body(cx, &skeleton, &s)));
@@ -441,11 +444,14 @@ fn read_body(cx: &mut Cx, skeleton: &Program, s: &Sig) -> Block {
     f.body = block.clone();
     // A local or parameter that is mutated must be declared `mut`.
     let mutated = crate::core::mutated_locals(skeleton, &f);
-    for (name, declared, at) in decls.into_iter().chain(
-        f.params
-            .iter()
-            .map(|q| (q.name.clone(), s.muts.contains(&q.name), f.pos)),
-    ) {
+    for (name, declared, at) in
+        decls
+            .into_iter()
+            .chain(f.params.iter().enumerate().map(|(i, q)| {
+                let at = s.param_pos.get(i).copied().unwrap_or(f.pos);
+                (q.name.clone(), s.muts.contains(&q.name), at)
+            }))
+    {
         if mutated.contains(&name) && !declared {
             cx.out.push(finding(
                 &cx.file,
@@ -706,6 +712,7 @@ fn signature<'a>(
     let gnames: Vec<String> = generics.iter().map(|(g, _)| g.clone()).collect();
     let mut receiver = None;
     let mut params = Vec::new();
+    let mut param_pos = Vec::new();
     let mut muts = BTreeSet::new();
     for (i, a) in sig.inputs.iter().enumerate() {
         match a {
@@ -739,6 +746,9 @@ fn signature<'a>(
                 };
                 if pi.mutability.is_some() {
                     muts.insert(pi.ident.to_string());
+                }
+                {
+                    param_pos.push(pos(pi.ident.span()));
                 }
                 params.push(Param {
                     name: pi.ident.to_string(),
@@ -775,6 +785,7 @@ fn signature<'a>(
         },
         body: block,
         muts,
+        param_pos,
         owner: owner.map(str::to_string),
     })
 }

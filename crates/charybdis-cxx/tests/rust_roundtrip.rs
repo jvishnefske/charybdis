@@ -139,12 +139,14 @@ fn literals_and_operators() -> Case {
         println(var("bo")),
         let_("nn", i32t(), un(UnOp::Neg, un(UnOp::Neg, var("x")))),
         println(var("nn")),
+        let_("nl", i32t(), un(UnOp::Neg, int(-9))),
+        println(var("nl")),
         ret(int(0)),
     ];
     Case {
         name: "literals_and_operators",
         program: prog(vec![], vec![], vec![main_fn(body)]),
-        stdout: "-128\n9223372036854775807\n18446744073709551615\n-2147483648\n-9\n-9\n30\n12\n-3\n7\n0\nfalse\ntrue\ntrue\n-14\ntrue\n56\n4\n0\n-35\n5\n2147483647\n1\n-7\n",
+        stdout: "-128\n9223372036854775807\n18446744073709551615\n-2147483648\n-9\n-9\n30\n12\n-3\n7\n0\nfalse\ntrue\ntrue\n-14\ntrue\n56\n4\n0\n-35\n5\n2147483647\n1\n-7\n9\n",
         end: End::Exit(0),
     }
 }
@@ -615,6 +617,12 @@ fn vec_string_option() -> Case {
             meth(var("b"), Method::Len, vec![]),
         ))],
     );
+    let copy_of = func(
+        "copy_of",
+        vec![("s", rf(Ty::String))],
+        Ty::String,
+        vec![ret(clone(deref(var("s"))))],
+    );
     let body = vec![
         let_("v", vect(i32t()), call("make", vec![])),
         println(meth(var("v"), Method::Len, vec![])),
@@ -662,12 +670,15 @@ fn vec_string_option() -> Case {
             vecl(vect(i32t()), vec![clone(var("w")), vecl(i32t(), vec![])]),
         ),
         println(meth(var("nested"), Method::Len, vec![])),
+        let_("cp", Ty::String, call("copy_of", vec![borrow(var("t"))])),
+        println(var("cp")),
         ret(int(0)),
     ];
     Case {
         name: "vec_string_option",
-        program: prog(vec![], vec![], vec![make, longest, main_fn(body)]),
-        stdout: "2\n1\nfalse\ntrue\n3\n9\n0\nabcdabcd\nabcdabcd\n8\nfalse\n3\n4\nfalse\ntrue\n2\n",
+        program: prog(vec![], vec![], vec![make, longest, copy_of, main_fn(body)]),
+        stdout:
+            "2\n1\nfalse\ntrue\n3\n9\n0\nabcdabcd\nabcdabcd\n8\nfalse\n3\n4\nfalse\ntrue\n2\nabcd\n",
         end: End::Exit(0),
     }
 }
