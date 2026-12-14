@@ -22,6 +22,7 @@ pub const PASSES: &[&str] = &[
     "default-args",
     "overloads",
     "span",
+    "arrays",
     "outptr",
     "casts",
     "arith",
