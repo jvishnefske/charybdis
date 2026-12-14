@@ -1,0 +1,1 @@
+input.cpp:21:19: [RW-CXX-AUTO] auto parameter kept: it makes the function a template

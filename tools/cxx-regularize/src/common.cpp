@@ -532,7 +532,113 @@ std::optional<std::string> declName(const NamedDecl *D) {
   if (D->getDeclContext()->isFunctionOrMethod()) {
     return D->getNameAsString();
   }
-  return D->getQualifiedNameAsString();
+  // A member of a function-local class has no name outside that function
+  // that the printer below could spell.
+  for (const DeclContext *DC = D->getDeclContext(); DC != nullptr; DC = DC->getParent()) {
+    if (DC->isFunctionOrMethod()) {
+      return std::nullopt;
+    }
+  }
+  // Names reserved to the implementation (`__gnu_cxx::__normal_iterator`)
+  // are not a spelling a program may rely on.
+  for (const DeclContext *DC = D->getDeclContext(); DC != nullptr; DC = DC->getParent()) {
+    const auto *ND = dyn_cast<NamedDecl>(DC);
+    const auto *NS = dyn_cast<NamespaceDecl>(DC);
+    if (NS != nullptr && NS->isInline()) {
+      continue; // std::__cxx11 is not written
+    }
+    if (ND != nullptr && ND->getIdentifier() != nullptr && ND->getName().starts_with("_")) {
+      return std::nullopt;
+    }
+  }
+  if (D->getName().starts_with("_")) {
+    return std::nullopt;
+  }
+  // Anonymous and inline namespaces are not written: `(anonymous
+  // namespace)::P` is not C++, and P names the same entity in this unit.
+  PrintingPolicy Policy(D->getASTContext().getLangOpts());
+  Policy.SuppressUnwrittenScope = true;
+  std::string Out;
+  llvm::raw_string_ostream OS(Out);
+  D->printQualifiedName(OS, Policy);
+  return Out;
+}
+
+// Whether the template argument is the type std::Name<Expected...>.
+bool isStdSpec(const TemplateArgument &A, llvm::StringRef Name, std::initializer_list<QualType> Expected,
+               const ASTContext &Ctx) {
+  if (A.getKind() != TemplateArgument::Type) {
+    return false;
+  }
+  const auto *Spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(A.getAsType()->getAsRecordDecl());
+  if (Spec == nullptr || !Spec->isInStdNamespace() || Spec->getName() != Name ||
+      Spec->getTemplateArgs().size() != Expected.size()) {
+    return false;
+  }
+  unsigned I = 0;
+  for (const QualType E : Expected) {
+    const TemplateArgument &Arg = Spec->getTemplateArgs()[I++];
+    if (Arg.getKind() != TemplateArgument::Type || !Ctx.hasSameType(Arg.getAsType(), E)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether the template argument is std::allocator<std::pair<const K, V>>.
+bool isAllocatorOfPair(const TemplateArgument &A, QualType ConstK, QualType V, const ASTContext &Ctx) {
+  if (A.getKind() != TemplateArgument::Type) {
+    return false;
+  }
+  const auto *Spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(A.getAsType()->getAsRecordDecl());
+  if (Spec == nullptr || !Spec->isInStdNamespace() || Spec->getName() != "allocator" ||
+      Spec->getTemplateArgs().size() != 1) {
+    return false;
+  }
+  return isStdSpec(Spec->getTemplateArgs()[0], "pair", {ConstK, V}, Ctx);
+}
+
+// The arguments of a std template that its spelling below omits are its
+// defaults: std::map<K, V> does not name std::map<K, V, Cmp>.
+bool omitsOnlyDefaults(llvm::StringRef N, const TemplateArgumentList &Args, unsigned Keep,
+                       const ASTContext &Ctx) {
+  const unsigned Size = Args.size();
+  if (Size <= Keep) {
+    return true;
+  }
+  auto Ty = [&](unsigned I) {
+    return Args[I].getKind() == TemplateArgument::Type ? Args[I].getAsType() : QualType();
+  };
+  const QualType T0 = Ty(0);
+  if (T0.isNull()) {
+    return false;
+  }
+  if (N == "vector" || N == "deque" || N == "list") {
+    return Size == 2 && isStdSpec(Args[1], "allocator", {T0}, Ctx);
+  }
+  if (N == "unique_ptr") {
+    return Size == 2 && isStdSpec(Args[1], "default_delete", {T0}, Ctx);
+  }
+  if (N == "set") {
+    return Size == 3 && isStdSpec(Args[1], "less", {T0}, Ctx) && isStdSpec(Args[2], "allocator", {T0}, Ctx);
+  }
+  if (N == "unordered_set") {
+    return Size == 4 && isStdSpec(Args[1], "hash", {T0}, Ctx) && isStdSpec(Args[2], "equal_to", {T0}, Ctx) &&
+           isStdSpec(Args[3], "allocator", {T0}, Ctx);
+  }
+  if (N == "map" || N == "unordered_map") {
+    const QualType Pair = Ty(0).withConst();
+    if (N == "map") {
+      return Size == 4 && isStdSpec(Args[2], "less", {T0}, Ctx) &&
+             Args[3].getKind() == TemplateArgument::Type && isAllocatorOfPair(Args[3], Pair, Ty(1), Ctx);
+    }
+    return Size == 5 && isStdSpec(Args[2], "hash", {T0}, Ctx) && isStdSpec(Args[3], "equal_to", {T0}, Ctx) &&
+           isAllocatorOfPair(Args[4], Pair, Ty(1), Ctx);
+  }
+  if (N == "span") {
+    return true;
+  }
+  return false;
 }
 
 std::optional<std::string> spellTemplateArg(const TemplateArgument &A, const ASTContext &Ctx) {
@@ -540,6 +646,10 @@ std::optional<std::string> spellTemplateArg(const TemplateArgument &A, const AST
   case TemplateArgument::Type:
     return spellType(A.getAsType(), Ctx);
   case TemplateArgument::Integral: {
+    if (A.getIntegralType()->isEnumeralType()) {
+      // An enumerator's value is not an argument of enumeration type.
+      return std::nullopt;
+    }
     llvm::SmallString<24> S;
     A.getAsIntegral().toString(S);
     return S.str().str();
@@ -558,7 +668,11 @@ std::optional<std::string> spellRecord(const RecordType *RT, const ASTContext &C
   if (Spec == nullptr) {
     return declName(RD);
   }
-  const std::string Name = Spec->getQualifiedNameAsString();
+  const std::optional<std::string> QName = declName(Spec);
+  if (!QName) {
+    return std::nullopt;
+  }
+  const std::string &Name = *QName;
   const TemplateArgumentList &Args = Spec->getTemplateArgs();
   const bool InStd = RD->isInStdNamespace();
   auto Arg = [&](unsigned I) { return spellTemplateArg(Args[I], Ctx); };
@@ -566,7 +680,10 @@ std::optional<std::string> spellRecord(const RecordType *RT, const ASTContext &C
     const llvm::StringRef N = Spec->getName();
     if (N == "basic_string" || N == "basic_string_view") {
       if (Args.size() > 0 && Args[0].getKind() == TemplateArgument::Type &&
-          Args[0].getAsType()->isSpecificBuiltinType(BuiltinType::Char_S)) {
+          Args[0].getAsType()->isSpecificBuiltinType(BuiltinType::Char_S) && Args.size() >= 2 &&
+          isStdSpec(Args[1], "char_traits", {Args[0].getAsType()}, Ctx) &&
+          (N == "basic_string_view" ||
+           (Args.size() == 3 && isStdSpec(Args[2], "allocator", {Args[0].getAsType()}, Ctx)))) {
         return N == "basic_string" ? "std::string" : "std::string_view";
       }
       return std::nullopt;
@@ -581,6 +698,9 @@ std::optional<std::string> spellRecord(const RecordType *RT, const ASTContext &C
       const llvm::APSInt Extent = Args[1].getAsIntegral();
       Keep = Extent.isMaxValue() ? 1 : 2;
     } else {
+      return std::nullopt;
+    }
+    if (!omitsOnlyDefaults(N, Args, Keep, Ctx)) {
       return std::nullopt;
     }
     std::string Out = "std::" + N.str() + "<";
