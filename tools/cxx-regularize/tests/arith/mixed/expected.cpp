@@ -23,6 +23,10 @@ int main() {
   std::vector<int> v = {4, 8, 15, 16, 23, 42};
   std::size_t n = v.size();
   std::printf("%ld %zu %d\n", average(v), cb::wrapping_add(cb::wrapping_mul(n, 2UZ), 1UZ), n == 6);
+  // A pointer difference is not integer arithmetic: it stays.
+  const int *first = &v[1];
+  const int *last = &v[4];
+  std::printf("%ld\n", last - first);
   char c = 'A';
   std::printf("%d %d\n", cb::add(static_cast<std::int32_t>(c), 1), static_cast<std::int32_t>(c) == 65);
   return 0;

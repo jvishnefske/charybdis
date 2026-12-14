@@ -209,7 +209,10 @@ private:
       RB.finding(BO->getOperatorLoc(), "operator kept: its operand types depend on a template parameter");
       return std::nullopt;
     }
-    if (!T->isIntegerType()) {
+    // Pointer difference has an integer type but pointer operands: not
+    // integer arithmetic.
+    if (!T->isIntegerType() || !BO->getLHS()->getType()->isIntegerType() ||
+        !BO->getRHS()->getType()->isIntegerType()) {
       return std::nullopt;
     }
     if (isLongLong(T)) {
