@@ -1,0 +1,4 @@
+adler32("") = 1
+adler32("Wikipedia") = 300286872
+adler32(5000 x 0xff) = 1420981654
+exit: 0
