@@ -147,10 +147,13 @@ fn drain(r: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u
     })
 }
 
-/// Runs `exe` with `args`, stdin empty, and reports how it ended. Core
-/// dumps are disabled (the program is started through `sh -c 'ulimit -c 0;
-/// exec ...'`, so an abort does not leave a core file or wait for a
-/// crash handler). A program still running after `timeout` is killed and
+/// Runs `exe` with `args`, stdin empty, and reports how it ended. The
+/// core file size limit is 0 (the program is started through `sh -c
+/// 'ulimit -c 0; exec ...'`), so an abort leaves no core file. A kernel
+/// whose `core_pattern` pipes to a handler (systemd-coredump) still runs
+/// the handler, which costs tens of milliseconds per abort; only the
+/// program itself can opt out (`prctl(PR_SET_DUMPABLE, 0)`), which a
+/// program of the subset cannot. A program still running after `timeout` is killed and
 /// reported with `timed_out`. A program that cannot be started at all is
 /// reported as exit code 127 with the reason on stderr, as a shell would.
 pub fn run(exe: &Path, args: &[&str], timeout: Duration) -> Outcome {
