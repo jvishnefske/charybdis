@@ -18,6 +18,7 @@ pub const PASSES: &[&str] = &[
     "for",
     "incdec",
     "default-args",
+    "overloads",
     "casts",
     "arith",
     "int-types",

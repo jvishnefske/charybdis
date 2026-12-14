@@ -1,0 +1,6 @@
+input.cpp:7:12: [RW-CXX-OVERLOADS] overloads of 'pick' kept: a function template of the same name competes
+input.cpp:11:13: [RW-CXX-OVERLOADS] overloads of 'trace' kept: an overload reads its own name (__func__ or std::source_location)
+input.cpp:16:12: [RW-CXX-OVERLOADS] overloads of 'norm' kept: a call in a template depends on the template arguments
+input.cpp:21:12: [RW-CXX-OVERLOADS] overloads of 'dbl' kept: a reference is written in a macro
+input.cpp:26:12: [RW-CXX-OVERLOADS] overloads of 'half' kept: a using-declaration names it
+input.cpp:32:12: [RW-CXX-OVERLOADS] overloads of 'apply' kept: parameter type 'int (*)(int)' has no code in the name scheme

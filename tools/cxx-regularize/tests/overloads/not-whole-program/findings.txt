@@ -1,0 +1,1 @@
+input.cpp:6:14: [RW-CXX-OVERLOADS] overloads of 'wrap' kept: an overload has external linkage and other translation units may call it by its name
