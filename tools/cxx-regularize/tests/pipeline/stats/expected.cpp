@@ -12,7 +12,7 @@ std::uint32_t checksum(std::span<const std::uint8_t> data, std::uint64_t n) {
 std::int64_t scale(std::int32_t x, std::int16_t factor) { return cb::mul(static_cast<std::int64_t>(x), static_cast<std::int64_t>(factor)); }
 
 int main() {
-  std::uint8_t table[5] = {1, 2, 3, 250, 251};
+  std::array<std::uint8_t, 5> table = {1, 2, 3, 250, 251};
   std::uint16_t width = 640;
   std::int8_t delta = -3;
   std::int32_t total = 0;

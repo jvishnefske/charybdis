@@ -1,0 +1,9 @@
+input.cpp:14:7: [RW-CXX-ARRAYS] C array 'words' kept: it is a member of a union
+input.cpp:20:7: [RW-CXX-ARRAYS] C array 'a' kept: it decays to a pointer at line 21
+input.cpp:23:8: [RW-CXX-ARRAYS] C array 'name' kept: it decays to a pointer at line 40
+input.cpp:25:7: [RW-CXX-ARRAYS] C array 'grid' kept: it is multi-dimensional
+input.cpp:27:7: [RW-CXX-ARRAYS] C array 'b' kept: it decays to a pointer at line 28
+input.cpp:30:7: [RW-CXX-ARRAYS] C array 'c' kept: the address of an element is taken with an index that may be out of bounds at line 32
+input.cpp:34:7: [RW-CXX-ARRAYS] C array 'd' kept: it shares its declaration with other names
+input.cpp:34:22: [RW-CXX-ARRAYS] C array 'e' kept: it shares its declaration with other names
+input.cpp:36:8: [RW-CXX-ARRAYS] C array 'buf' kept: it decays to a pointer at line 37

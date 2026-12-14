@@ -275,6 +275,7 @@ pass_tests! {
     default_args => "default-args",
     overloads => "overloads",
     span => "span",
+    arrays => "arrays",
     outptr => "outptr",
     casts => "casts",
     arith => "arith",
