@@ -1,0 +1,12 @@
+isqrt(0) = 0
+isqrt(1) = 1
+isqrt(2) = 1
+isqrt(3) = 1
+isqrt(15) = 3
+isqrt(16) = 4
+isqrt(99) = 9
+isqrt(1000000) = 1000
+isqrt(1000000000000000000) = 1000000000
+isqrt(18446744073709551615) = 4294967295
+perfect squares below 100000: 316
+exit: 0

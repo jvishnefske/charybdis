@@ -1,0 +1,5 @@
+runs: 7
+4x87 1x66 3x87 3x66 2x0 1x255 6x87 
+round trip ok
+empty input runs: 0
+exit: 0
