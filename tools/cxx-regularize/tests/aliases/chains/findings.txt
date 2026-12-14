@@ -1,0 +1,1 @@
+input.cpp:6:7: [RW-CXX-ALIASES] alias kept: it names an unnamed struct

@@ -1,0 +1,3 @@
+input.cpp:33:3: [RW-CXX-INCLUDE] printf kept: an argument may read what the argument with side effects changes
+input.cpp:14:15: [RW-CXX-COMMA] 2 arguments have side effects: their order of evaluation is unspecified (left as written)
+input.cpp:28:12: [RW-CXX-HEAP] owning pointer 'acct' kept: it is initialised from a braced list with elements

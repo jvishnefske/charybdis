@@ -1,0 +1,10 @@
+input.cpp:7:27: [RW-CXX-INCDEC] increment kept inside the expression: its operand is not a local variable
+input.cpp:25:10: [RW-CXX-INCDEC] increment kept inside the expression: not a statement of a block, a return or a declaration
+input.cpp:31:27: [RW-CXX-INCDEC] increment kept inside the expression: evaluated conditionally or in sequence (under &&, || or a comma)
+input.cpp:35:33: [RW-CXX-INCDEC] increment kept inside the expression: evaluated conditionally (under ?:)
+input.cpp:38:15: [RW-CXX-INCDEC] increment kept inside the expression: 'm' is named elsewhere in the statement
+input.cpp:40:16: [RW-CXX-INCDEC] increment kept inside the expression: its operand is not a local variable
+input.cpp:43:16: [RW-CXX-INCDEC] increment kept inside the expression: the address of 'e' may escape
+input.cpp:45:3: [RW-CXX-INCDEC] kept: evaluating its operand twice may repeat an effect
+input.cpp:48:16: [RW-CXX-INCDEC] kept: compound assignment used as a value
+input.cpp:53:26: [RW-CXX-INCDEC] increment kept inside the expression: the function has a try block or is a coroutine

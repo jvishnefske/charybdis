@@ -1,0 +1,2 @@
+input.cpp:22:3: [RW-CXX-INCLUDE] printf kept: two or more arguments have side effects (printf evaluates them all before printing)
+input.cpp:22:3: [RW-CXX-COMMA] 2 arguments have side effects: their order of evaluation is unspecified (left as written)

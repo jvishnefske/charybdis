@@ -1,0 +1,14 @@
+input.cpp:22:1: [RW-CXX-AUTO] auto kept: 'Local' is not declared before this point
+input.cpp:38:8: [RW-CXX-AUTO] structured binding kept: it has no spelled type
+input.cpp:39:3: [RW-CXX-AUTO] decltype(auto) kept: its deduction keeps references and value categories
+input.cpp:40:3: [RW-CXX-AUTO] auto kept: it deduces std::initializer_list from a braced list
+input.cpp:41:3: [RW-CXX-AUTO] auto&& kept: it deduces a reference, and a written reference does not collapse
+input.cpp:43:9: [RW-CXX-AUTO] auto kept: a qualifier on an auto that deduces a pointer qualifies the pointer
+input.cpp:44:3: [RW-CXX-AUTO] auto kept: it deduces a pointer for several declarators
+input.cpp:45:3: [RW-CXX-AUTO] auto kept: the type 'iterator' has no spelling in regular C++
+input.cpp:46:3: [RW-CXX-AUTO] auto kept: the type 'long long' has no spelling in regular C++
+input.cpp:47:3: [RW-CXX-AUTO] auto kept: the type 'int (*)(int)' has no spelling in regular C++
+input.cpp:48:3: [RW-CXX-AUTO] auto kept: written inside a macro expansion
+input.cpp:49:3: [RW-CXX-AUTO] auto kept: the local type 'Local' has no name here
+input.cpp:50:3: [RW-CXX-AUTO] auto kept: 'Secret' is not accessible here
+input.cpp:52:3: [RW-CXX-AUTO] auto kept: the name 'Total' means something else in this program

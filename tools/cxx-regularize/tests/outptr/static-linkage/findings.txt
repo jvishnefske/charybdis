@@ -1,0 +1,1 @@
+input.cpp:9:20: [RW-CXX-OUTPTR] pointer parameter 'out' kept: it has external linkage and the translation unit is not the whole program

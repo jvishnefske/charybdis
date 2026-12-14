@@ -1,0 +1,1 @@
+input.cpp:45:3: [RW-CXX-INCLUDE] printf kept: an argument may read what the argument with side effects changes

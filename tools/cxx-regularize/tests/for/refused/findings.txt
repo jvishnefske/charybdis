@@ -1,0 +1,4 @@
+input.cpp:17:3: [RW-CXX-FOR] for loop kept: its condition declares a variable
+input.cpp:24:3: [RW-CXX-FOR] for loop kept: its step names 'step', which a declaration in the body may shadow at a continue
+input.cpp:34:3: [RW-CXX-FOR] for loop kept: 'guard' in the body is destroyed before the step at a continue, after it in a while loop
+input.cpp:43:3: [RW-CXX-FOR] for loop not rewritten: written inside a macro expansion

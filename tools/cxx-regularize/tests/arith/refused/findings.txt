@@ -1,0 +1,6 @@
+input.cpp:9:47: [RW-CXX-ARITH] operator kept: its operand types depend on a template parameter
+input.cpp:11:40: [RW-CXX-ARITH] operator kept: long long has no fixed-width name in the subset
+input.cpp:11:44: [RW-CXX-ARITH] operator kept: long long has no fixed-width name in the subset
+input.cpp:15:5: [RW-CXX-ARITH] compound assignment kept: the incdec pass rewrites it as a statement
+input.cpp:16:3: [RW-CXX-ARITH] increment kept: the incdec pass rewrites it as a statement
+input.cpp:17:12: [RW-CXX-ARITH] not rewritten: part of it is written inside a macro expansion

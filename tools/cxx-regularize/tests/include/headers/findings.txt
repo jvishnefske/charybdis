@@ -1,0 +1,4 @@
+input.cpp:4:1: [RW-CXX-INCLUDE] header <stdlib.h> kept: not provided by charybdis.hpp
+input.cpp:6:1: [RW-CXX-INCLUDE] header <algorithm> kept: not provided by charybdis.hpp
+input.cpp:10:1: [RW-CXX-INCLUDE] header <cstring> kept: included under a condition
+input.cpp:23:3: [RW-CXX-INCLUDE] printf kept: an argument may read what the argument with side effects changes

@@ -1,0 +1,1 @@
+input.cpp:15:9: [RW-CXX-HEAP] owning pointer 'composite' kept: std::vector<bool> is not an array of bool

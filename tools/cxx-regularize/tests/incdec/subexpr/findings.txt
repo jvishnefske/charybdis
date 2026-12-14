@@ -1,0 +1,1 @@
+input.cpp:25:7: [RW-CXX-INCDEC] increment kept inside the expression: 'n' is named elsewhere in the statement

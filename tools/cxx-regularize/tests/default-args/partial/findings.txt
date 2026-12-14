@@ -1,0 +1,2 @@
+input.cpp:20:3: [RW-CXX-DEFAULT-ARGS] default argument of 'cell' kept: relied on by a call in a template whose callee depends on the template arguments
+input.cpp:21:3: [RW-CXX-DEFAULT-ARGS] default argument of 'cell' kept: relied on by a call in a template whose callee depends on the template arguments

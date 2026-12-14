@@ -1,0 +1,2 @@
+input.cpp:6:12: [RW-CXX-OVERLOADS] overloads of 'fmt' kept: the name 'fmt_i32' is already used in the translation unit
+input.cpp:24:12: [RW-CXX-OVERLOADS] overloads of 'key' kept: two overloads would both be named 'key_cref_Id'

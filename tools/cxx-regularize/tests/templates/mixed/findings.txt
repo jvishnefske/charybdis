@@ -1,0 +1,7 @@
+input.cpp:7:32: [RW-CXX-TEMPLATES] parameter 'U' of 'scaled' kept unconstrained: it is instantiated with 'double', which is not a cb::Integer
+input.cpp:10:20: [RW-CXX-TEMPLATES] parameter 'T' of 'asInt' kept unconstrained: it is instantiated with 'bool', which is not a cb::Integer
+input.cpp:11:20: [RW-CXX-TEMPLATES] parameter 'T' of 'code' kept unconstrained: it is instantiated with 'char', which is not a cb::Integer
+input.cpp:15:30: [RW-CXX-TEMPLATES] template 'add' kept unconstrained: member function templates are out of scope
+input.cpp:18:30: [RW-CXX-TEMPLATES] class template 'Pair' kept unconstrained: class templates are out of scope
+input.cpp:23:5: [RW-CXX-TEMPLATES] template 'twiceOf' kept unconstrained: an abbreviated parameter (auto) is out of scope
+input.cpp:33:14: [RW-CXX-TEMPLATES] generic lambda kept: it has no image (Rust closures cannot be generic)

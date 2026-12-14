@@ -1,0 +1,3 @@
+input.cpp:12:27: [RW-CXX-CONST] parameter 'x' of 'describe' not made const&: another function has the same name, and overload resolution could change
+input.cpp:15:22: [RW-CXX-CONST] parameter 'x' of 'peek' not made const&: another function has the same name, and overload resolution could change
+input.cpp:16:24: [RW-CXX-CONST] parameter 'x' of 'peek' not made const&: another function has the same name, and overload resolution could change

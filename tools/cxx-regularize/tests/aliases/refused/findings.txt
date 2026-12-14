@@ -1,0 +1,11 @@
+input.cpp:5:13: [RW-CXX-ALIASES] alias kept: alias of an array, function or type with no spelling in regular C++
+input.cpp:6:15: [RW-CXX-ALIASES] alias kept: alias of an array, function or type with no spelling in regular C++
+input.cpp:7:13: [RW-CXX-ALIASES] alias kept: alias of an array, function or type with no spelling in regular C++
+input.cpp:8:26: [RW-CXX-ALIASES] alias kept: alias template
+input.cpp:9:19: [RW-CXX-ALIASES] alias kept: alias of an array, function or type with no spelling in regular C++
+input.cpp:10:13: [RW-CXX-ALIASES] alias declaration kept: it declares several names
+input.cpp:10:19: [RW-CXX-ALIASES] alias declaration kept: it declares several names
+input.cpp:11:7: [RW-CXX-ALIASES] alias kept: alias of a reference type, which a written reference would not collapse
+input.cpp:12:7: [RW-CXX-ALIASES] alias declaration kept: not every use could be rewritten
+input.cpp:16:9: [RW-CXX-ALIASES] alias kept: member alias, which a template may name through its parameter
+input.cpp:33:3: [RW-CXX-ALIASES] alias use kept: written inside a macro expansion
