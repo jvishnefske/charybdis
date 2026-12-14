@@ -1,0 +1,9 @@
+ok 123
+error 2
+error 3
+ok 2147483647
+error 1
+ok 246
+error 2
+error 1
+exit: 2
