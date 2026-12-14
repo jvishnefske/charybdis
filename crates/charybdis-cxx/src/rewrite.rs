@@ -23,6 +23,7 @@ pub const PASSES: &[&str] = &[
     "overloads",
     "auto",
     "aliases",
+    "uninit",
     "heap",
     "span",
     "arrays",

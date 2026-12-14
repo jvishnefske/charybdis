@@ -276,6 +276,7 @@ pass_tests! {
     overloads => "overloads",
     auto => "auto",
     aliases => "aliases",
+    uninit => "uninit",
     heap => "heap",
     span => "span",
     arrays => "arrays",

@@ -1,0 +1,2 @@
+input.cpp:15:9: [RW-CXX-UNINIT] 'prod' left uninitialized: a case label after it may jump past the initialization
+input.cpp:33:7: [RW-CXX-UNINIT] 'left' left uninitialized: the function contains a goto, which may jump past the initialization
