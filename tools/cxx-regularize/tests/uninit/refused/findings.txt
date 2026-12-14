@@ -1,0 +1,6 @@
+input.cpp:22:17: [RW-CXX-UNINIT] 'buf' left uninitialized: unsigned char and std::byte values may be copied indeterminate
+input.cpp:24:13: [RW-CXX-UNINIT] 'flag' left uninitialized: unsigned char and std::byte values may be copied indeterminate
+input.cpp:26:10: [RW-CXX-UNINIT] 'pk' left uninitialized: unsigned char and std::byte values may be copied indeterminate
+input.cpp:29:16: [RW-CXX-UNINIT] 'ticks' left uninitialized: it is volatile
+input.cpp:31:3: [RW-CXX-UNINIT] 'tmp' left uninitialized: declared inside a macro expansion
+input.cpp:34:7: [RW-CXX-UNINIT] 'vla' left uninitialized: a variable-length array cannot be initialized
