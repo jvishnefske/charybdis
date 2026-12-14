@@ -1,0 +1,9 @@
+gcd(12, 30) = 6
+classify(-2) = -1
+classify(-1) = -1
+classify(0) = 0
+classify(1) = 1
+classify(2) = 1
+sum 6
+big 1099511627776
+exit: 0

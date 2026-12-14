@@ -1,0 +1,6 @@
+timeout 30
+timeout 30
+hits 2
+len 5
+len 0
+exit: 2

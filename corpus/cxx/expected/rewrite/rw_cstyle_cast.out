@@ -1,0 +1,8 @@
+(unsigned char)300 = 44
+(unsigned)-1 = 4294967295
+(short)70000 = 4464
+product 2700000000
+(unsigned long)-2 = 18446744073709551614
+avg 35150
+(int)4294967295 = -1
+exit: 0

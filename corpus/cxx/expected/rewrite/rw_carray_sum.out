@@ -1,0 +1,4 @@
+sum a = 23
+sum b = 42
+diag = 15
+exit: 0
