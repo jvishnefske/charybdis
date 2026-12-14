@@ -274,6 +274,7 @@ pass_tests! {
     incdec => "incdec",
     default_args => "default-args",
     overloads => "overloads",
+    auto => "auto",
     heap => "heap",
     span => "span",
     arrays => "arrays",

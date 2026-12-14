@@ -1,0 +1,1 @@
+input.cpp:28:9: [RW-CXX-AUTO] auto kept: a qualifier on an auto that deduces a pointer qualifies the pointer

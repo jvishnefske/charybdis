@@ -1,0 +1,4 @@
+input.cpp:7:3: [RW-CXX-AUTO] auto kept: its type depends on a template parameter or is not deduced here
+input.cpp:10:5: [RW-CXX-AUTO] auto kept: its type depends on a template parameter or is not deduced here
+input.cpp:18:3: [RW-CXX-AUTO] auto kept: its type depends on a template parameter or is not deduced here
+input.cpp:19:3: [RW-CXX-AUTO] auto kept: its type depends on a template parameter or is not deduced here
