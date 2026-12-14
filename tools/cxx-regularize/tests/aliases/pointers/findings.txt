@@ -1,0 +1,4 @@
+input.cpp:9:15: [RW-CXX-ALIASES] alias declaration kept: not every use could be rewritten
+input.cpp:11:14: [RW-CXX-ALIASES] alias declaration kept: not every use could be rewritten
+input.cpp:20:9: [RW-CXX-ALIASES] alias use kept: a qualifier on an alias of a pointer qualifies the pointer
+input.cpp:23:3: [RW-CXX-ALIASES] alias use kept: an alias of a pointer shared by several declarators

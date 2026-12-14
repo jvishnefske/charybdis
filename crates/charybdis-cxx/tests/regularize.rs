@@ -275,6 +275,7 @@ pass_tests! {
     default_args => "default-args",
     overloads => "overloads",
     auto => "auto",
+    aliases => "aliases",
     heap => "heap",
     span => "span",
     arrays => "arrays",
