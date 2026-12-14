@@ -221,3 +221,60 @@ fn sum_switches() {
         "R-CXX-CONTROL",
     );
 }
+
+#[test]
+fn signatures_outside_the_subset() {
+    finds(
+        "auto f() {\n  return 1;\n}\n",
+        "  cb::println(f());",
+        "R-CXX-AUTO",
+    );
+    finds(
+        "void f(std::int32_t a, ...);\nvoid f(std::int32_t a, ...) {\n  cb::println(a);\n}\n",
+        "",
+        "R-CXX-UNSUPPORTED",
+    );
+    finds(
+        "template <std::integral T>\nT f(T a) {\n  return a;\n}\n",
+        "  cb::println(f(std::int32_t{1}));",
+        "R-CXX-UNSUPPORTED",
+    );
+    // `main` with a parameter (of a type of the subset, so that the
+    // parameter itself is no finding).
+    let text = "#include \"charybdis.hpp\"\n\nint main(std::int32_t a) {\n  return a;\n}\n";
+    let fs = import_source(text, "main.cpp").unwrap_err();
+    assert!(
+        fs.iter()
+            .any(|f| f.rule == "R-CXX-UNSUPPORTED" && f.message.contains("no parameters")),
+        "{fs:?}"
+    );
+}
+
+#[test]
+fn a_lambda_may_not_assign_a_capture_anywhere_in_its_body() {
+    for (open, close) in [
+        ("if (x > 0) {", "}"),
+        ("while (x > 100) {", "}"),
+        ("for (const std::int32_t i : cb::range(0, x)) {", "}"),
+        ("switch (x) {\n      default: {", "break;\n      }\n    }"),
+        ("{", "}"),
+    ] {
+        finds(
+            "",
+            &format!(
+                "  std::int32_t n = 0;\n  const auto f = [&](std::int32_t x) -> std::int32_t {{\n    {open}\n      n = x;\n    {close}\n    return x;\n  }};\n  cb::println(f(1));\n  cb::println(n);"
+            ),
+            "R-CXX-LAMBDA",
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_file_is_a_finding_not_a_panic() {
+    let fs =
+        charybdis_cxx::cxx_import::import(std::path::Path::new("/nonexistent/charybdis/x.cpp"))
+            .unwrap_err();
+    assert_eq!(fs.len(), 1);
+    assert_eq!(fs[0].rule, "R-CXX-CLANG");
+    assert!(fs[0].message.contains("cannot read"), "{}", fs[0]);
+}
