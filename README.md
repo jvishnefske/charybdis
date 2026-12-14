@@ -18,6 +18,10 @@ flow. It is not a general C-to-Rust translator, and
 [docs/product.md](docs/product.md) says plainly why not and what the plan
 is.
 
+A second, separate track does the same for C++ without Scylla: a subset of
+C++ that is a bijection onto a subset of safe Rust, and a rewriter into it
+([below](#the-c-track-regular-c--safe-rust)).
+
 ## What works today
 
 Measured with Scylla `416af8c` and rustc 1.96.1; the command is in the last
@@ -61,6 +65,85 @@ Function by function, each with everything it calls (`charybdis report`):
 | Heap code: `malloc`, `calloc`, `free`, `memcpy`, `memset` in the shapes Scylla matches | a corpus program using all five reaches equivalent Rust |
 | Workarounds for fourteen Scylla defects, nine of which produce wrong Rust | each has a sample that still reproduces it |
 
+## The C++ track: regular C++ ⇄ safe Rust
+
+A second, independent track (no Scylla): a subset S of C++ ("regular C++")
+that maps one to one onto a subset R of safe Rust, and a clang LibTooling
+rewriter that moves ordinary C++ into S. Defined in
+[docs/bijection.md](docs/bijection.md); the passes are in
+[docs/cxx-passes.md](docs/cxx-passes.md).
+
+```
+C++ ──cxx-regularize (19 LibTooling passes, to a fixpoint)──▶ regular C++
+regular C++ ──φ──▶ safe Rust        safe Rust (of the image) ──ψ──▶ regular C++
+```
+
+S is C++ written the way Rust is: fixed-width integers, every variable
+initialised, arithmetic through `cb::` helpers that abort exactly where
+Rust panics, `std::array`/`std::span`/`std::vector`/`std::optional`,
+references only as parameters, no aliasing of mutable arguments, no
+evaluation-order dependence, structured control flow. **S0** is that core
+(free functions, `enum class`, aggregate structs, the library types,
+`switch` ⇄ `match`); **S1** adds methods ⇄ `impl`, constructors and
+destructors ⇄ `new`/`Drop`, `std::unique_ptr` ⇄ `Box`, `std::move`,
+function templates with `cb::Integer` ⇄ generic `fn`s with a bound,
+`std::variant` + `switch (s.index())` ⇄ `enum` + `match`, `std::expected`
+⇄ `Result`, and non-generic `[&]` lambdas ⇄ closures.
+
+The laws, and where each is checked:
+
+- **L1 (round trip):** ψ(φ(s)) is s's canonical C++ and φ(ψ(r)) is r's
+  canonical Rust, byte for byte.
+- **L2 (behaviour):** s built with clang++ and φ(s) built with rustc
+  (`overflow-checks`, `panic = "abort"`) print the same and end the same
+  way (exit code, or SIGABRT on both sides).
+- **L3 (honesty):** anything outside S or R is rejected with
+  `file:line:col: [RULE] message` (81 rule ids), never translated.
+- **L4:** the Rust has no `unsafe` token and no `allow` beyond its fixed
+  prelude.
+
+Measured on this commit (rustc 1.96.1, clang 21.1.8, libstdc++ 15):
+
+| What | Result | Command |
+|---|---|---|
+| Corpus: hand-written S0 (42), S1 (12), external-style (22) | 76 of 76 in the subset; 76 Rust behaves identically (L2); 76 round trips exact (L1) | `./scripts/cxx-ledger.sh` |
+| Ordinary C++ needing the rewriter (16) | 16 of 16 rewritten with identical behaviour; 5 reach the subset, and their Rust behaves identically | `./scripts/cxx-ledger.sh` |
+| Reject samples (63, one reason each) | 63 of 63 rejected with the rule they name | `./scripts/cxx-ledger.sh` |
+| Generated S0 programs, L1 and L4 | 1,000 of 1,000 seeds | `CHARYBDIS_PROP_CASES=1000 cargo test --release -p charybdis-cxx --test gen_laws prop_l1` |
+| Generated S0 programs, L2 | 300 of 300 programs | `cargo test --release -p charybdis-cxx --test gen_laws -- --ignored prop_l2` |
+| Runtime helpers against Rust's operators | 34,555 edge cases, all equal | `cargo test -p charybdis-cxx --test runtime_matches_rust_operators` |
+
+No row of `corpus/ledger/cxx.txt` records a behaviour difference: the
+ledger cannot record one.
+
+```sh
+charybdis cxx check prog.cpp                # findings, exit 1 if outside S
+charybdis cxx to-rust prog.cpp -o prog.rs   # φ
+charybdis cxx to-cxx prog.rs -o back.cpp    # ψ (Rust of the image only)
+charybdis cxx roundtrip prog.cpp            # L1, both directions
+charybdis cxx regularize src/ -o out/       # rewrite ordinary C++ into S
+charybdis cxx runtime -o dir/               # charybdis.hpp and cb.rs
+```
+
+What the bijection does **not** cover, plainly:
+
+- **The laws are tested, not proved.** L1 and L2 hold on the corpus and on
+  the generated programs that were run; L3's "no undefined behaviour in
+  S" rests on the rules of docs/bijection.md §6 being complete, a reviewed
+  design argument. Bounds checks rely on standard library hardening
+  (libstdc++ `_GLIBCXX_ASSERTIONS`), a property of the library build.
+- **Most C++ is outside S, and most of it stays outside after rewriting.**
+  11 of the 16 ordinary programs still hit a finding (pointers left
+  where an array decays at a call, `sizeof`, out-pointers, `new`/`delete`
+  shapes the passes refuse). No real C++ project has been tried.
+- **Not in S at all:** floating point, raw pointers, inheritance and
+  virtual functions, exceptions, global variables, returned references
+  (lifetimes), generic lambdas (Rust closures cannot be generic), user
+  traits beyond the fixed `cb::Integer`/`Copy` bounds, multiple files,
+  `do`/`while`. Roadmap and reasons: docs/bijection.md §8.
+- **ψ accepts only the image of φ** (plus a few listed lenient spellings),
+  not arbitrary safe Rust.
+
 ## Limits
 
 - **No real project reaches Rust as a whole, and little of one does in
@@ -76,7 +159,8 @@ Function by function, each with everything it calls (`charybdis report`):
   in a few fixed shapes. charybdis rewrites what can be rewritten and
   refuses the rest.
 - **Scylla is experimental and has had no commit since 2026-04-07.**
-- **C only**, LP64 only (x86_64 Linux), and `nix` is required.
+- The C track reads C only (the C++ track above is separate); LP64 only
+  (x86_64 Linux), and `nix` is required.
 - The Rust stages need Scylla, which nix builds from source (OCaml 5.0,
   LLVM 15); CI runs the C stages only.
 
@@ -144,6 +228,10 @@ Set `CHARYBDIS_CLANG` to use a clang that is not called `clang`.
 
 - [docs/product.md](docs/product.md): who this is for, the evidence, the
   roadmap.
+- [docs/bijection.md](docs/bijection.md): the C++ track, regular C++ and
+  its safe Rust image: constructs, canonical forms, semantics, the laws.
+- [docs/cxx-passes.md](docs/cxx-passes.md): the C++ rewriting passes, each
+  with its example, the law it keeps and what it refuses.
 - [docs/scylla-subset.md](docs/scylla-subset.md): every rule, its place in
   Scylla's source, and the Scylla defects found.
 - [design.md](design.md): decisions and the requirement-to-test table.
@@ -153,8 +241,9 @@ Set `CHARYBDIS_CLANG` to use a clang that is not called `clang`.
 ## Development
 
 `./scripts/gates.sh` inside `nix develop` runs the merge gates: format,
-clippy and shellcheck with warnings as errors, tests, and line coverage
-against the floor in `scripts/coverage.sh`. CI runs the same and
+clippy and shellcheck with warnings as errors, clang-format and clang-tidy
+(warnings as errors) on the C++ rewriter, tests, and line coverage against
+the floor in `scripts/coverage.sh`. CI runs the same and
 `nix flake check`. How to add a rewrite pass and prove it is in
 [docs/product.md](docs/product.md#dx).
 
