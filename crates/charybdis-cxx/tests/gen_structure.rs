@@ -1216,13 +1216,15 @@ impl<'a> Checker<'a> {
             ExprKind::Unary { e, .. } => self.anchored(e),
             ExprKind::Binary { l, r, .. } => self.anchored(l) || self.anchored(r),
             ExprKind::Cond { t, f, .. } => self.anchored(t) || self.anchored(f),
-            ExprKind::Method { recv, m, .. } => match m {
-                Method::WrappingAdd
-                | Method::WrappingSub
-                | Method::WrappingMul
-                | Method::WrappingNeg => self.anchored(recv),
-                _ => true,
-            },
+            ExprKind::Method {
+                recv,
+                m:
+                    Method::WrappingAdd
+                    | Method::WrappingSub
+                    | Method::WrappingMul
+                    | Method::WrappingNeg,
+                ..
+            } => self.anchored(recv),
             _ => true,
         }
     }
