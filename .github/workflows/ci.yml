@@ -16,7 +16,9 @@ jobs:
   tests:
     name: Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The C++ track builds and runs several hundred small C++ and Rust
+    # programs (corpus ledger, rewriting passes, generated programs).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
@@ -25,7 +27,7 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
@@ -50,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - run: nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: nix develop -c shellcheck --severity=style scripts/*.sh
+      - run: nix develop -c shellcheck --severity=style scripts/*.sh corpus/cxx/check-corpus.sh
 
   cxx-tool:
     name: C++ rewriter (build, clang-format, clang-tidy)
