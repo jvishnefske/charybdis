@@ -1,0 +1,11 @@
+input.cpp:23:39: [RW-CXX-DEFAULT-ARGS] default argument of 'stride' not written at this call: the default argument names 'kStep' and 'kStep' is declared more than once in the translation unit
+input.cpp:27:13: [RW-CXX-DEFAULT-ARGS] default arguments of 'area' kept: another function is named 'area'
+input.cpp:31:25: [RW-CXX-DEFAULT-ARGS] default arguments of 'grow' kept: it is a template, where an explicit argument takes part in deduction
+input.cpp:36:3: [RW-CXX-DEFAULT-ARGS] default arguments of 'Shape' kept: the implicit copy and move constructors compete with every constructor
+input.cpp:38:15: [RW-CXX-DEFAULT-ARGS] default arguments of 'corners' kept: it is virtual: the default depends on the static type of the object
+input.cpp:44:7: [RW-CXX-DEFAULT-ARGS] default arguments of 'corners' kept: it is virtual: the default depends on the static type of the object
+input.cpp:48:29: [RW-CXX-DEFAULT-ARGS] default argument of 'tick' not written at this call: the default argument calls a function
+input.cpp:48:37: [RW-CXX-DEFAULT-ARGS] default argument of 'tick' not written at this call: the default argument calls a function
+input.cpp:48:45: [RW-CXX-DEFAULT-ARGS] default argument of 'bump' not written at this call: the default argument names 'counter', which is not an enumerator or a constexpr variable at namespace scope
+input.cpp:49:26: [RW-CXX-DEFAULT-ARGS] default argument of 'pad' not written at this call: the default argument is written in a macro
+input.cpp:56:14: [RW-CXX-DEFAULT-ARGS] default arguments of 'operator()' kept: it is the call operator of a lambda

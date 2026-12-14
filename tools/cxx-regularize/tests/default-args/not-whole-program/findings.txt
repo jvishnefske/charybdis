@@ -1,0 +1,1 @@
+input.cpp:7:5: [RW-CXX-DEFAULT-ARGS] default arguments of 'repeat' kept: it has external linkage and calls in other translation units may rely on them

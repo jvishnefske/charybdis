@@ -17,6 +17,7 @@ use std::process::Command;
 pub const PASSES: &[&str] = &[
     "for",
     "incdec",
+    "default-args",
     "casts",
     "arith",
     "int-types",

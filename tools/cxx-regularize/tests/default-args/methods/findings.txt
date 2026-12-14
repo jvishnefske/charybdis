@@ -1,0 +1,1 @@
+input.cpp:45:7: [RW-CXX-DEFAULT-ARGS] default arguments of 'scale' kept: another method of the class or a base is named 'scale'
