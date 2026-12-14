@@ -1,0 +1,19 @@
+[package]
+name = "charybdis-cxx"
+description = "Regular C++ <-> safe Rust: a bijection between a C++ subset and a safe Rust subset, and the tooling that rewrites C++ into it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+charybdis-ir = { path = "../charybdis-ir" }
+serde_json = { workspace = true }
+syn = { version = "2", features = ["full", "extra-traits", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+prettyplease = "0.2"
