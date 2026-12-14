@@ -6,7 +6,7 @@ echo "== Format"
 cargo fmt --all --check
 echo "== Lint"
 cargo clippy --workspace --all-targets --locked -- -D warnings
-shellcheck --severity=style scripts/*.sh
+shellcheck --severity=style scripts/*.sh corpus/cxx/check-corpus.sh
 echo "== C++ rewriter (tools/cxx-regularize)"
 nix develop .#cxx-regularize -c ./scripts/cxx-tool-lint.sh
 echo "== Tests"
