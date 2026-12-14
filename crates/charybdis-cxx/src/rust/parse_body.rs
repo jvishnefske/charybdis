@@ -114,11 +114,26 @@ fn value_if(e: &syn::Expr) -> bool {
         return false;
     };
     value_block(&i.then_branch).is_some()
-        && match &**els {
-            syn::Expr::Block(b) => b.label.is_none() && value_block(&b.block).is_some(),
-            e @ syn::Expr::If(_) => value_if(e),
-            _ => false,
+        && match else_branch(els) {
+            Else::Block(b) => value_block(b).is_some(),
+            Else::If(_) => value_if(els),
         }
+}
+
+/// What follows an `else`.
+enum Else<'a> {
+    Block(&'a syn::Block),
+    If(&'a syn::ExprIf),
+}
+
+/// The branch after an `else`: syn parses only `else { .. }` (without a
+/// label) and `else if ..` there, so no other expression can occur.
+fn else_branch(e: &syn::Expr) -> Else<'_> {
+    match e {
+        syn::Expr::If(j) => Else::If(j),
+        syn::Expr::Block(b) => Else::Block(&b.block),
+        _ => unreachable!("syn parses only a block or an `if` after `else`"),
+    }
 }
 
 fn bin_op(op: &syn::BinOp) -> Option<BinOp> {
@@ -277,11 +292,9 @@ impl<'c, 'p> Body<'c, 'p> {
                         "every `let` has a type, except a closure's",
                     );
                 };
-                let e = self.closure(c)?;
-                let ExprKind::Closure { params, ret, .. } = &e.kind else {
-                    return None;
-                };
+                let (params, ret, body, cat) = self.closure_parts(c)?;
                 let sig = (params.iter().map(|q| q.ty.clone()).collect(), ret.clone());
+                let e = Expr::at(ExprKind::Closure { params, ret, body }, cat);
                 self.env.bind_local(Local {
                     name: name.clone(),
                     ty: Ty::Closure,
@@ -351,7 +364,6 @@ impl<'c, 'p> Body<'c, 'p> {
                 }
                 Some(StmtKind::Block(self.block(&b.block, Tail::None)?))
             }
-            syn::Expr::Unsafe(u) => self.rep(u.span(), "R-RS-UNSAFE", "`unsafe` is not in R"),
             syn::Expr::Break(b) => {
                 if b.label.is_some() || b.expr.is_some() {
                     return self.rep(
@@ -398,21 +410,14 @@ impl<'c, 'p> Body<'c, 'p> {
         let then = self.block(&i.then_branch, Tail::None)?;
         let els = match &i.else_branch {
             None => None,
-            Some((_, e)) => match &**e {
-                syn::Expr::Block(b) if b.label.is_none() => Some(self.block(&b.block, Tail::None)?),
-                syn::Expr::If(j) => {
+            Some((_, e)) => match else_branch(e) {
+                Else::Block(b) => Some(self.block(b, Tail::None)?),
+                Else::If(j) => {
                     let at = pos(j.span());
                     let k = self.if_stmt(j)?;
                     Some(Block {
                         stmts: vec![Stmt { kind: k, pos: at }],
                     })
-                }
-                other => {
-                    return self.rep(
-                        other.span(),
-                        "R-RS-EXPR",
-                        "`else` is followed by a block or `if`",
-                    )
                 }
             },
         };
@@ -534,11 +539,15 @@ impl<'c, 'p> Body<'c, 'p> {
     }
 
     fn match_stmt(&mut self, m: &syn::ExprMatch) -> Option<StmtKind> {
-        let sum_arms = !m.arms.is_empty()
-            && m.arms
-                .iter()
-                .all(|a| matches!(a.pat, syn::Pat::TupleStruct(_)));
-        if sum_arms {
+        let sum_arms: Vec<(&syn::Arm, &syn::PatTupleStruct)> = m
+            .arms
+            .iter()
+            .filter_map(|a| match &a.pat {
+                syn::Pat::TupleStruct(ts) => Some((a, ts)),
+                _ => None,
+            })
+            .collect();
+        if !m.arms.is_empty() && sum_arms.len() == m.arms.len() {
             let syn::Expr::Reference(r) = &*m.expr else {
                 return self.rep(
                     m.expr.span(),
@@ -564,10 +573,7 @@ impl<'c, 'p> Body<'c, 'p> {
             };
             let mut arms = Vec::new();
             let mut ok = true;
-            for a in &m.arms {
-                let syn::Pat::TupleStruct(ts) = &a.pat else {
-                    continue;
-                };
+            for (a, ts) in sum_arms {
                 let segs: Vec<String> = ts
                     .path
                     .segments
@@ -849,6 +855,8 @@ impl<'c, 'p> Body<'c, 'p> {
                         _ => mk(ExprKind::Deref(Box::new(x))),
                     }
                 }
+                // `syn::UnOp` is `#[non_exhaustive]`: syn 2 has no other
+                // operator today, but a later one must be rejected.
                 other => self.rep(other.span(), "R-RS-EXPR", "this operator is not in R"),
             },
             syn::Expr::Binary(b) => {
@@ -1578,10 +1586,10 @@ impl<'c, 'p> Body<'c, 'p> {
         let t = self.value(te, want)?;
         let tt = self.ty_of(&t);
         let w = want.cloned().or(tt);
-        let f = match &**els {
-            syn::Expr::If(j) => self.cond(j, w.as_ref(), pos(j.span()))?,
-            syn::Expr::Block(b) if b.label.is_none() => {
-                let Some(fe) = value_block(&b.block) else {
+        let f = match else_branch(els) {
+            Else::If(j) => self.cond(j, w.as_ref(), pos(j.span()))?,
+            Else::Block(b) => {
+                let Some(fe) = value_block(b) else {
                     return self.rep(
                         b.span(),
                         "R-RS-EXPR",
@@ -1589,13 +1597,6 @@ impl<'c, 'p> Body<'c, 'p> {
                     );
                 };
                 self.value(fe, w.as_ref())?
-            }
-            other => {
-                return self.rep(
-                    other.span(),
-                    "R-RS-EXPR",
-                    "a branch of an `if` value is `{ e }`",
-                )
             }
         };
         Some(Expr::at(
@@ -1609,6 +1610,12 @@ impl<'c, 'p> Body<'c, 'p> {
     }
 
     fn closure(&mut self, c: &syn::ExprClosure) -> Option<Expr> {
+        let (params, ret, body, at) = self.closure_parts(c)?;
+        Some(Expr::at(ExprKind::Closure { params, ret, body }, at))
+    }
+
+    /// The parameters, return type, body and position of a closure.
+    fn closure_parts(&mut self, c: &syn::ExprClosure) -> Option<(Vec<Param>, Ty, Block, Pos)> {
         let at = pos(c.span());
         if c.lifetimes.is_some()
             || c.constness.is_some()
@@ -1662,13 +1669,6 @@ impl<'c, 'p> Body<'c, 'p> {
         let body = self.block(&b.block, tail);
         self.env.pop();
         self.env.ret = saved;
-        Some(Expr::at(
-            ExprKind::Closure {
-                params,
-                ret,
-                body: body?,
-            },
-            at,
-        ))
+        Some((params, ret, body?, at))
     }
 }

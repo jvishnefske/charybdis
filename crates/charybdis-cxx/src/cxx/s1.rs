@@ -78,12 +78,9 @@ impl Walker<'_> {
         (methods, drop)
     }
 
-    /// A constructor `S(params) : f(e), .. {}` as the body of the method
-    /// `new`: `return S{.f = e, ..};`.
-    pub fn ctor_body(&mut self, f: &Value, body: &Value) -> R<Block> {
-        let Ty::Named(owner) = self.ret.clone() else {
-            return None;
-        };
+    /// A constructor `S(params) : f(e), .. {}` of struct `owner` as the
+    /// body of the method `new`: `return S{.f = e, ..};`.
+    pub fn ctor_body(&mut self, owner: &str, f: &Value, body: &Value) -> R<Block> {
         if !inner(body).is_empty() {
             return self.fail_at(
                 body,
@@ -91,33 +88,50 @@ impl Walker<'_> {
                 "a constructor initialises its fields in the member initialiser list and has an empty body",
             );
         }
-        let inits: Vec<&Value> = inner(f)
+        // Clang lists the initialisers in declaration order whatever order
+        // they are written in, adds an implicit one (placed at the
+        // constructor's name) for a field of class type the list leaves
+        // out, and gives `f()` a value with no place at all. Each field is
+        // initialised by a written expression, after the name, in order.
+        let place = |v: &Value, l: &str, c: &str| {
+            let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+            (n(l), n(c))
+        };
+        let name_at = place(f, "_lline", "_lcol");
+        let inits: Vec<(&str, Option<&Value>)> = inner(f)
             .iter()
             .filter(|c| kind(c) == "CXXCtorInitializer")
+            .map(|i| {
+                let field = i.get("anyInit").and_then(|a| s(a, "name")).unwrap_or("");
+                let e = inner(i)
+                    .first()
+                    .filter(|e| place(e, "_line", "_col") > name_at);
+                (field, e)
+            })
             .collect();
         let fields = self
-            .fields(&owner)
+            .fields(owner)
             .map(<[Field]>::to_vec)
             .unwrap_or_default();
-        let named: Vec<&str> = inits
+        let written: Vec<(u64, u64)> = inits
             .iter()
-            .map(|i| i.get("anyInit").and_then(|a| s(a, "name")).unwrap_or(""))
+            .filter_map(|(_, e)| e.map(|e| place(e, "_line", "_col")))
             .collect();
-        if named.len() != fields.len() || named.iter().zip(&fields).any(|(n, f)| *n != f.name) {
+        if inits.len() != fields.len()
+            || written.len() != fields.len()
+            || inits.iter().zip(&fields).any(|((n, _), fl)| *n != fl.name)
+            || written.windows(2).any(|w| w[0] >= w[1])
+        {
             return self.fail_at(
                 f,
                 "R-CXX-UNSUPPORTED",
-                "a constructor initialises every field, in declaration order",
+                "a constructor initialises every field with a written value, in declaration order",
             );
         }
         let mut fs = Vec::new();
         let mut ok = true;
-        for (i, fl) in inits.iter().zip(&fields) {
-            let Some(e) = inner(i).first() else {
-                ok = false;
-                continue;
-            };
-            match self.value(e, Some(&fl.ty)) {
+        for ((_, e), fl) in inits.iter().zip(&fields) {
+            match e.and_then(|e| self.value(e, Some(&fl.ty))) {
                 Some(x) => fs.push((fl.name.clone(), x)),
                 None => ok = false,
             }
@@ -128,7 +142,7 @@ impl Walker<'_> {
         Some(Block {
             stmts: vec![Stmt::new(StmtKind::Return(Some(at(
                 ExprKind::StructLit {
-                    name: owner,
+                    name: owner.to_string(),
                     fields: fs,
                 },
                 f,
@@ -151,13 +165,6 @@ impl Walker<'_> {
                 format!("`{name}` is not a method of `{st}`"),
             );
         };
-        if sig.receiver.is_none() {
-            return self.fail_at(
-                v,
-                "R-CXX-UNSUPPORTED",
-                format!("static `{st}::{name}` called on an object: write `{st}::{name}(..)`"),
-            );
-        }
         let a = self.args_for(args, &sig.params, v, name)?;
         Some(at(
             ExprKind::MethodCall {
@@ -222,15 +229,23 @@ impl Walker<'_> {
                 "a generic lambda has no image: Rust closures are not generic",
             );
         };
-        let (r, _) = Self::split_fn_type(qual(call));
-        let r = r.to_string();
-        if r.starts_with("auto") || !compact.contains(")->") {
+        // Clang's type of `operator()` has the deduced return type, so the
+        // spelling is read from the source: `-> T` before the body, where
+        // `T` mentions neither `auto` nor `decltype`.
+        let head = text.split('{').next().unwrap_or("");
+        let deduced = head.split_once("->").is_none_or(|(_, t)| {
+            t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|w| w == "auto" || w == "decltype")
+        });
+        if deduced {
             return self.fail_at(
                 v,
                 "R-CXX-AUTO",
                 "a lambda spells its return type: `[&](..) -> T { .. }`",
             );
         }
+        let (r, _) = Self::split_fn_type(qual(call));
+        let r = r.to_string();
         let (ret, _) = self.ty_spelled(&r, v)?;
         let saved_ret = std::mem::replace(&mut self.ret, ret.clone());
         let saved_ctx = std::mem::take(&mut self.ctx);
@@ -276,9 +291,10 @@ impl Walker<'_> {
         fn root(e: &Expr) -> Option<&str> {
             match &e.kind {
                 ExprKind::Var(n) => Some(n),
-                ExprKind::Field { e, .. } | ExprKind::Index { e, .. } | ExprKind::Deref(e) => {
-                    root(e)
-                }
+                ExprKind::Field { e, .. }
+                | ExprKind::Index { e, .. }
+                | ExprKind::Deref(e)
+                | ExprKind::Unbox(e) => root(e),
                 _ => None,
             }
         }

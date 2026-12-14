@@ -231,18 +231,19 @@ impl Walker<'_> {
                 format!("unscoped enum `{name}`: use `enum class`"),
             );
         }
-        let Some(fixed) = d.get("fixedUnderlyingType").and_then(|t| s(t, "qualType")) else {
-            return self.fail_at(
-                d,
-                "R-CXX-TYPE",
-                format!("enum class `{name}` needs an explicit fixed-width underlying type"),
-            );
-        };
+        // An `enum class` always has a fixed underlying type: `int` when
+        // none is written.
+        let fixed = d
+            .get("fixedUnderlyingType")
+            .and_then(|t| s(t, "qualType"))
+            .unwrap_or("int");
         let Some(repr) = Int::from_cxx(fixed) else {
             return self.fail_at(
                 d,
                 "R-CXX-TYPE",
-                format!("`{fixed}` is not a type of the subset"),
+                format!(
+                    "enum class `{name}` needs a fixed-width underlying type: `{fixed}` is not a type of the subset"
+                ),
             );
         };
         let mut variants = Vec::new();
@@ -251,7 +252,9 @@ impl Walker<'_> {
             if kind(c) != "EnumConstantDecl" {
                 continue;
             }
-            let v = match inner(c).first() {
+            // The initialiser, if any; attributes (`A [[deprecated]]`) come
+            // after it.
+            let v = match inner(c).iter().find(|e| !kind(e).ends_with("Attr")) {
                 Some(e) => match s(e, "value").and_then(|v| v.parse::<i128>().ok()) {
                     Some(v) => v,
                     None => {
@@ -501,6 +504,15 @@ impl Walker<'_> {
             Ty::Named(owner.map(|o| o.0).unwrap_or("").to_string())
         } else if is_dtor {
             Ty::Unit
+        } else if self.spells_auto(f) {
+            // Clang's type has the deduced return type: read the spelling.
+            let _: R<()> = self.fail_at(
+                f,
+                "R-CXX-AUTO",
+                "spell the return type: `auto` is not in the subset",
+            );
+            ok = false;
+            Ty::Unit
         } else {
             let (r, _) = Self::split_fn_type(qual(f));
             if r == "int" && name == "main" && owner.is_none() {
@@ -513,14 +525,6 @@ impl Walker<'_> {
                     ok = false;
                 }
                 Ty::Int(Int::I32)
-            } else if r.starts_with("auto") {
-                let _: R<()> = self.fail_at(
-                    f,
-                    "R-CXX-AUTO",
-                    "spell the return type: `auto` is not in the subset",
-                );
-                ok = false;
-                Ty::Unit
             } else {
                 let r = r.to_string();
                 match self.ty_spelled(&r, f) {
@@ -542,16 +546,17 @@ impl Walker<'_> {
             }
         };
         self.ret = ret.clone();
-        let body = match inner(f).iter().find(|c| kind(c) == "CompoundStmt") {
-            Some(b) => {
+        // Every caller passes a definition, so the body is there.
+        let body = inner(f)
+            .iter()
+            .find(|c| kind(c) == "CompoundStmt")
+            .and_then(|b| {
                 if is_ctor {
-                    self.ctor_body(f, b)
+                    self.ctor_body(owner.map(|o| o.0).unwrap_or(""), f, b)
                 } else {
                     self.block_of(b)
                 }
-            }
-            None => None,
-        };
+            });
         self.pop_scope();
         self.generics.clear();
         self.self_ty = None;

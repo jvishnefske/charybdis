@@ -105,9 +105,12 @@ impl<'p> Env<'p> {
         self.scopes.push(Vec::new());
     }
 
-    /// Closes the innermost block scope.
+    /// Closes the innermost block scope; the outermost one (parameters)
+    /// stays, so there is always a scope to bind into.
     pub fn pop(&mut self) {
-        self.scopes.pop();
+        if self.scopes.len() > 1 {
+            self.scopes.pop();
+        }
     }
 
     /// Brings a name into the innermost scope.
@@ -122,9 +125,6 @@ impl<'p> Env<'p> {
 
     /// Brings a fully described local into the innermost scope.
     pub fn bind_local(&mut self, l: Local) {
-        if self.scopes.is_empty() {
-            self.scopes.push(Vec::new());
-        }
         if let Some(s) = self.scopes.last_mut() {
             s.push(l);
         }
@@ -758,14 +758,19 @@ impl<'p> Env<'p> {
                 }),
                 None => Err(err(pos, "R-CORE-SELF", "`self` outside a method")),
             },
-            ExprKind::Unbox(x) => match self.type_of(x)? {
-                Ty::Boxed(t) => Ok(*t),
-                Ty::Ref { inner, .. } if matches!(*inner, Ty::Boxed(_)) => match *inner {
-                    Ty::Boxed(t) => Ok(*t),
-                    _ => unreachable_ty(pos),
-                },
-                t => Err(mismatch(pos, "a Box", &t)),
-            },
+            ExprKind::Unbox(x) => {
+                // A Box, or (from C++ `r->f` on a `const std::unique_ptr&`)
+                // a reference to one.
+                let t = self.type_of(x)?;
+                let boxed = match &t {
+                    Ty::Ref { inner, .. } => &**inner,
+                    t => t,
+                };
+                match boxed {
+                    Ty::Boxed(b) => Ok((**b).clone()),
+                    _ => Err(mismatch(pos, "a Box", &t)),
+                }
+            }
             ExprKind::BoxNew { ty, e: x } => {
                 self.expect(x, ty)?;
                 Ok(Ty::Boxed(Box::new(ty.clone())))
@@ -1200,10 +1205,6 @@ impl<'p> Env<'p> {
             }
         }
     }
-}
-
-fn unreachable_ty(pos: Pos) -> TyResult {
-    Err(err(pos, "R-CORE-TYPE", "internal: malformed Box type"))
 }
 
 fn mismatch(pos: Pos, want: &str, got: &Ty) -> TypeError {
