@@ -4,7 +4,7 @@
 // A checksum over a small table, in the types ordinary code uses.
 std::uint32_t checksum(const std::uint8_t *data, std::uint64_t n) {
   std::uint32_t sum = 0;
-  for (std::uint64_t i = 0; i < n; ++i) {
+  for (const std::uint64_t i : cb::range(0UL, n)) {
     sum = cb::wrapping_add(cb::wrapping_mul(sum, 31U), static_cast<std::uint32_t>(data[i]));
   }
   return sum;
@@ -17,8 +17,8 @@ int main() {
   std::uint16_t width = 640;
   std::int8_t delta = -3;
   std::int32_t total = 0;
-  for (std::int32_t i = 0; i < 5; ++i) {
-    total += cb::add(static_cast<std::int32_t>(table[i]), static_cast<std::int32_t>(delta));
+  for (const std::int32_t i : cb::range(0, 5)) {
+    total = cb::add(total, cb::add(static_cast<std::int32_t>(table[i]), static_cast<std::int32_t>(delta)));
   }
   std::printf("%u %ld %d %u\n", checksum(table, 5), scale(total, 7), total, static_cast<std::uint32_t>(width));
   return total > 0 ? 0 : 1;
