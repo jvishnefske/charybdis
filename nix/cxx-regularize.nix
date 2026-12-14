@@ -10,7 +10,14 @@ in
 l.stdenv.mkDerivation {
   pname = "cxx-regularize";
   version = "0.1.0";
-  src = pkgs.lib.cleanSource ../tools/cxx-regularize;
+  # Only what the build reads: editing the pass tests does not rebuild it.
+  src = pkgs.lib.fileset.toSource {
+    root = ../tools/cxx-regularize;
+    fileset = pkgs.lib.fileset.unions [
+      ../tools/cxx-regularize/CMakeLists.txt
+      ../tools/cxx-regularize/src
+    ];
+  };
   nativeBuildInputs = [
     pkgs.cmake
     pkgs.ninja
