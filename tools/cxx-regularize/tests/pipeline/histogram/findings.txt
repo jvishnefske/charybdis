@@ -1,0 +1,4 @@
+input.cpp:33:5: [RW-CXX-INCLUDE] printf kept: directive '%3d' not handled
+input.cpp:33:5: [RW-CXX-COMMA] 2 arguments have side effects: their order of evaluation is unspecified (left as written)
+input.cpp:21:16: [RW-CXX-ARRAYS] C array 'data' kept: it decays to a pointer at line 44
+input.cpp:22:16: [RW-CXX-ARRAYS] C array 'buckets' kept: it decays to a pointer at line 31

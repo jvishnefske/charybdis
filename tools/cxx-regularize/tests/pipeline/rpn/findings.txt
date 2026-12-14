@@ -1,0 +1,2 @@
+input.cpp:2:1: [RW-CXX-INCLUDE] header <cstring> kept: not provided by charybdis.hpp
+input.cpp:25:31: [RW-CXX-SPAN] pointer parameter 'expr' kept: it is used other than by subscript at line 28
