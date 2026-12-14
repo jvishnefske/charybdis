@@ -1,0 +1,5 @@
+input.cpp:7:1: [RW-CXX-INT-TYPES] long long kept: std::int64_t is long, a different type of the same width
+input.cpp:7:15: [RW-CXX-INT-TYPES] long long kept: std::int64_t is long, a different type of the same width
+input.cpp:10:3: [RW-CXX-INT-TYPES] integer type spelled in a macro expansion kept
+input.cpp:11:3: [RW-CXX-INT-TYPES] integer type with cv-qualifiers between its keywords kept
+input.cpp:12:3: [RW-CXX-INT-TYPES] long long kept: std::int64_t is long, a different type of the same width

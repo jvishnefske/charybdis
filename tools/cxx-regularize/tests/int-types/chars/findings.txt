@@ -1,0 +1,1 @@
+input.cpp:16:8: [RW-CXX-INT-TYPES] char kept: 'sep' is used as a character, not only as a number
