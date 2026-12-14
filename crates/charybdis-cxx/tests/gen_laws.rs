@@ -86,7 +86,10 @@ fn prop_l2() {
     });
     let failures = failures.into_inner().unwrap();
     let (exited, aborted) = ended.into_inner().unwrap();
-    eprintln!("prop_l2: {exited} programs exited, {aborted} aborted, {} failed", failures.len());
+    eprintln!(
+        "prop_l2: {exited} programs exited, {aborted} aborted, {} failed",
+        failures.len()
+    );
     assert!(
         failures.is_empty(),
         "L2 fails:\n\n{}",

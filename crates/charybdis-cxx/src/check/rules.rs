@@ -65,6 +65,32 @@ impl Cx {
     }
 }
 
+/// True when `e` borrows `r` mutably, calls a mutating method on it, or
+/// passes the reference `r` itself on to a call (where it may be
+/// reborrowed `&mut`). Reading through `r` (`r.f`, `r.v.len()`) is fine.
+fn reuses_mutably(e: &Expr, r: &str) -> bool {
+    let bare = |a: &Expr| matches!(&a.kind, ExprKind::Var(n) if n == r);
+    let mut hit = false;
+    each_expr(e, &mut |x| match &x.kind {
+        ExprKind::Borrow { mutable: true, e }
+        | ExprKind::SliceFrom {
+            e, mutable: true, ..
+        }
+        | ExprKind::SliceTo {
+            e, mutable: true, ..
+        } => hit |= root(e) == Some(r),
+        ExprKind::Call { args, .. }
+        | ExprKind::AssocCall { args, .. }
+        | ExprKind::CallLocal { args, .. } => hit |= args.iter().any(bare),
+        ExprKind::Method { recv, m, .. } => hit |= method_mutates(*m) && root(recv) == Some(r),
+        ExprKind::MethodCall { recv, args, .. } => {
+            hit |= root(recv) == Some(r) || args.iter().any(bare)
+        }
+        _ => {}
+    });
+    hit
+}
+
 fn is_place(e: &Expr) -> bool {
     matches!(
         e.kind,
@@ -1592,7 +1618,26 @@ impl Checker<'_, '_> {
                     self.report(pos, "R-CORE-MAIN", "`main` is never called");
                 }
                 self.args(env, args);
-                self.alias(env, &args.iter().collect::<Vec<_>>());
+                // A `&mut` reference passed to a shared-reference parameter
+                // is reborrowed shared, which other arguments may read.
+                let shared: Vec<bool> = env
+                    .p
+                    .function(func)
+                    .map(|f| {
+                        f.params
+                            .iter()
+                            .map(|q| {
+                                matches!(
+                                    q.ty,
+                                    Ty::Ref { mutable: false, .. }
+                                        | Ty::Slice { mutable: false, .. }
+                                        | Ty::Str
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.alias_with(env, &args.iter().collect::<Vec<_>>(), &shared);
                 self.order(&args.iter().collect::<Vec<_>>());
             }
             ExprKind::AssocCall { args, .. } | ExprKind::CallLocal { args, .. } => {
@@ -1767,7 +1812,13 @@ impl Checker<'_, '_> {
             }
             ExprKind::Cond { c, t, f } => {
                 self.walk(env, c, Cx::Value);
-                let b = if cx.by_value() { Cx::Value } else { cx };
+                // The branches of a borrowed conditional are values: the
+                // borrow takes the temporary the conditional makes.
+                let b = if cx.by_value() || cx == Cx::Place {
+                    Cx::Value
+                } else {
+                    cx
+                };
                 self.walk(env, t, b);
                 self.walk(env, f, b);
             }
@@ -1783,8 +1834,34 @@ impl Checker<'_, '_> {
     /// §6.3: an argument borrowed mutably has a root no other argument
     /// mentions.
     fn alias(&mut self, env: &Env, args: &[&Expr]) {
+        self.alias_with(env, args, &[]);
+    }
+
+    /// [`Self::alias`], where `shared[i]` says argument `i` is bound to a
+    /// shared reference (a place of `&mut` type passed there is a shared
+    /// reborrow, not a mutable borrow).
+    fn alias_with(&mut self, env: &Env, args: &[&Expr], shared: &[bool]) {
         for (i, a) in args.iter().enumerate() {
             let r = match &a.kind {
+                _ if shared.get(i).copied().unwrap_or(false) && is_place(a) => {
+                    // Other arguments may read the root, but must not pass
+                    // it on to a call or borrow it mutably while the shared
+                    // reborrow is held.
+                    if let Some(r) = root(a) {
+                        for (j, b) in args.iter().enumerate() {
+                            if i != j && reuses_mutably(b, r) {
+                                self.report(
+                                    b.pos,
+                                    "R-CORE-ALIAS",
+                                    format!(
+                                        "`{r}` is reborrowed by another argument of this call while this one uses it"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    None
+                }
                 ExprKind::Borrow { mutable: true, e }
                 | ExprKind::SliceFrom {
                     e, mutable: true, ..

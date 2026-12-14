@@ -1247,6 +1247,86 @@ impl Mutated<'_> {
     }
 }
 
+/// Brings a tree to canonical shape where two trees would print the same:
+/// an arm body (of a `match`, a `default`, a sum `match`) whose only
+/// statement is a nested block is that block. Rust's printer
+/// (prettyplease) writes `X => { { .. } }` as `X => { .. }`, so the nested
+/// block cannot survive a round trip; the two mean the same, since the arm
+/// declares nothing outside it. Both importers and the generator apply it.
+pub fn normalize(p: &mut Program) {
+    for f in &mut p.fns {
+        norm_block(&mut f.body);
+    }
+    for t in &mut p.types {
+        if let TypeDef::Struct { methods, drop, .. } = t {
+            for m in methods {
+                norm_block(&mut m.body);
+            }
+            if let Some(b) = drop {
+                norm_block(b);
+            }
+        }
+    }
+}
+
+fn unwrap_sole_block(b: &mut Block) {
+    while b.stmts.len() == 1 {
+        let StmtKind::Block(inner) = &mut b.stmts[0].kind else {
+            break;
+        };
+        let inner = std::mem::take(inner);
+        *b = inner;
+    }
+}
+
+fn norm_block(b: &mut Block) {
+    for s in &mut b.stmts {
+        norm_stmt(s);
+    }
+}
+
+fn norm_stmt(s: &mut Stmt) {
+    match &mut s.kind {
+        StmtKind::If { then, els, .. } => {
+            norm_block(then);
+            if let Some(e) = els {
+                norm_block(e);
+            }
+        }
+        StmtKind::While { body, .. }
+        | StmtKind::Loop { body }
+        | StmtKind::ForRange { body, .. }
+        | StmtKind::ForEach { body, .. } => norm_block(body),
+        StmtKind::Block(b) => norm_block(b),
+        StmtKind::Match { arms, default, .. } => {
+            for a in arms {
+                unwrap_sole_block(&mut a.body);
+                norm_block(&mut a.body);
+            }
+            if let Some(d) = default {
+                unwrap_sole_block(d);
+                norm_block(d);
+            }
+        }
+        StmtKind::MatchSum { arms, .. } => {
+            for a in arms {
+                unwrap_sole_block(&mut a.body);
+                norm_block(&mut a.body);
+            }
+        }
+        StmtKind::Let { init, .. } => norm_expr(init),
+        _ => {}
+    }
+}
+
+/// Closure bodies are blocks inside expressions; only `let` initialisers
+/// can hold one.
+fn norm_expr(e: &mut Expr) {
+    if let ExprKind::Closure { body, .. } = &mut e.kind {
+        norm_block(body);
+    }
+}
+
 /// Names that cannot be identifiers of the subset: keywords of either
 /// language (including C++'s alternative operator tokens and Rust's
 /// reserved words), the names of the runtime and the standard library
