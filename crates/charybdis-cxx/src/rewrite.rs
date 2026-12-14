@@ -25,6 +25,7 @@ pub const PASSES: &[&str] = &[
     "span",
     "arrays",
     "outptr",
+    "null",
     "casts",
     "arith",
     "int-types",
