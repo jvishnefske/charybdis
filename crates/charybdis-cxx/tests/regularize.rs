@@ -268,6 +268,8 @@ macro_rules! pass_tests {
 }
 
 pass_tests! {
+    casts => "casts",
+    arith => "arith",
     int_types => "int-types",
 }
 
