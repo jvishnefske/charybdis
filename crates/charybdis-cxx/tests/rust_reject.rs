@@ -813,3 +813,24 @@ fn core_drop() {
         4,
     );
 }
+
+/// A `&mut` reference passed where a shared reference is expected is a
+/// shared reborrow: other arguments may read through it (Rust accepts
+/// `f(p.x, p)`), but must not pass it on to a call that may take it
+/// `&mut` while the shared reborrow is held (Rust rejects `g(p, h(p))`).
+#[test]
+fn core_alias_shared_reborrow() {
+    let items = "#[derive(Clone, Copy, Debug)]\nstruct S {\n    x: i32,\n}\n\
+                 fn g(a: i32, s: &S) -> i32 {\n    a + s.x\n}\n\
+                 fn h(s: &mut S) -> i32 {\n    s.x = 1;\n    s.x\n}\n\
+                 fn k(s: &S, a: i32) -> i32 {\n    a + s.x\n}\n";
+    let ok = prog(&format!(
+        "{items}fn f(p: &mut S) -> i32 {{\n    g(p.x, p)\n}}\nfn cxx_main() -> i32 {{\n    0\n}}"
+    ));
+    parse_ok(&ok);
+    let bad = prog(&format!(
+        "{items}fn f(p: &mut S) -> i32 {{\n    k(p, h(p))\n}}\nfn cxx_main() -> i32 {{\n    0\n}}"
+    ));
+    let fs = charybdis_cxx::rust_parse::parse(&bad, "t.rs").unwrap_err();
+    assert!(fs.iter().any(|f| f.rule == "R-CORE-ALIAS"), "{}", show(&fs));
+}

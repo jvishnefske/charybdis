@@ -218,6 +218,7 @@ pub fn program_with(seed: u64, cfg: &Config) -> Program {
     g.consts();
     g.types();
     g.functions();
+    crate::core::normalize(&mut g.prog);
     g.prog
 }
 
@@ -296,6 +297,16 @@ fn root_of(e: &Expr) -> Option<&str> {
 
 /// A print of a value: the reference itself for a reference variable read
 /// through `*r`, `&e` otherwise.
+/// An argument bound to a reference parameter: a reference variable read
+/// whole (`Deref(r)`) is passed as itself (a `&mut` coerces to `&`), any
+/// other value is borrowed.
+fn pass_ref(mutable: bool, e: Expr) -> Expr {
+    match e.kind {
+        ExprKind::Deref(inner) if matches!(inner.kind, ExprKind::Var(_)) => *inner,
+        kind => borrow(mutable, Expr::new(kind)),
+    }
+}
+
 fn print_arg(e: Expr) -> Expr {
     match e.kind {
         ExprKind::Deref(inner) if matches!(inner.kind, ExprKind::Var(_)) => *inner,
@@ -1363,7 +1374,7 @@ impl Gen {
                 var(&path.root)
             } else {
                 let e = self.materialize(path, true, depth);
-                borrow(true, e)
+                pass_ref(true, e)
             };
             args[*k] = Some(e);
         }
@@ -1498,7 +1509,7 @@ impl Gen {
             return var(self.rng.pick(&through));
         }
         let e = self.expr(inner, depth);
-        borrow(false, e)
+        pass_ref(false, e)
     }
 
     fn shared_slice_arg(&mut self, want: &Ty, elem: &Ty, min_len: u64, depth: u32) -> Expr {
@@ -1630,13 +1641,20 @@ impl Gen {
     /// Statements that print the value of `e` (of type `ty`), if it is
     /// printable directly or through a field, a length or a cast.
     fn show(&mut self, label: &str, e: Expr, ty: &Ty) -> Vec<Stmt> {
+        // A field base or method receiver is read through an automatic
+        // reference in both languages: a reference variable there is
+        // written bare, never `Deref`.
+        let place = match &e.kind {
+            ExprKind::Deref(inner) if matches!(inner.kind, ExprKind::Var(_)) => (**inner).clone(),
+            _ => e.clone(),
+        };
         let value = match ty {
             Ty::Int(_) | Ty::Bool => Some(e),
             Ty::Named(n) => {
                 if let Some(fields) = self.struct_fields(n) {
                     fields.iter().find(|f| matches!(f.ty, Ty::Int(_))).map(|f| {
                         mk(ExprKind::Field {
-                            e: Box::new(e.clone()),
+                            e: Box::new(place.clone()),
                             name: f.name.clone(),
                         })
                     })
@@ -1645,8 +1663,8 @@ impl Gen {
                     Some(cast(CastKind::As, t, e))
                 }
             }
-            Ty::Option(_) => Some(method(e, Method::IsSome, vec![])),
-            Ty::Array(..) | Ty::Vec(_) => Some(method(e, Method::Len, vec![])),
+            Ty::Option(_) => Some(method(place, Method::IsSome, vec![])),
+            Ty::Array(..) | Ty::Vec(_) => Some(method(place, Method::Len, vec![])),
             _ => None,
         };
         let Some(value) = value else {

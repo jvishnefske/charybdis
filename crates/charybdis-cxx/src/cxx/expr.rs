@@ -673,6 +673,13 @@ impl Walker<'_> {
             }
             "ConditionalOperator" => {
                 let c = self.cond(kids.first()?);
+                // Bound to a reference, the conditional is borrowed as a
+                // whole (`&(if c { a } else { b })`): its branches are
+                // values of the referenced type.
+                let expected = match expected {
+                    Some(Ty::Ref { inner, .. }) => Some(&**inner),
+                    e => e,
+                };
                 let t = self.value(kids.get(1)?, expected);
                 let f = self.value(kids.get(2)?, expected);
                 let (c, mut t, mut f) = (c?, t?, f?);

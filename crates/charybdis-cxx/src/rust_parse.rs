@@ -71,7 +71,8 @@ pub fn parse(src: &str, file: &str) -> Result<Program, Vec<Finding>> {
             return Err(cx.finish());
         }
     };
-    let program = items(&mut cx, &parsed);
+    let mut program = items(&mut cx, &parsed);
+    crate::core::normalize(&mut program);
     if !cx.out.is_empty() {
         return Err(cx.finish());
     }

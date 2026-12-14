@@ -121,7 +121,8 @@ fn import_named(src: &str, file: &str) -> Result<Program, Vec<Finding>> {
         return Err(findings);
     };
     let mut w = walk::Walker::new(file, &dump.main_file, src);
-    let program = w.program(&ast);
+    let mut program = w.program(&ast);
+    crate::core::normalize(&mut program);
     findings.append(&mut w.findings);
     if findings.is_empty() {
         findings = crate::check::check(&program, file);
