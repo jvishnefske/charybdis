@@ -1,0 +1,4 @@
+# The style of tools/cxx-regularize, checked by scripts/cxx-tool-lint.sh
+# with the clang-format of the flake's llvmPackages_21.
+BasedOnStyle: LLVM
+ColumnLimit: 110

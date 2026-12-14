@@ -39,6 +39,10 @@
       # rustfmt, cargo-llvm-cov, clang and shellcheck all come from one nixpkgs
       # rev.
       llvm = pkgs.rustc.llvmPackages;
+      # The C++ track's rewriter (tools/cxx-regularize), a clang LibTooling
+      # program built against the binary-cached llvmPackages_21.
+      cxxRegularize = import ./nix/cxx-regularize.nix { inherit pkgs; };
+      cxxRegularizeBin = "${cxxRegularize}/bin/cxx-regularize";
       charybdis = pkgs.rustPlatform.buildRustPackage {
         pname = "charybdis";
         version = "0.1.0";
@@ -47,6 +51,8 @@
         nativeCheckInputs = [
           pkgs.clang
         ];
+        # The rewriting tool's tests (crates/charybdis-cxx/tests) run it.
+        env.CHARYBDIS_CXX_REGULARIZE = cxxRegularizeBin;
         env.C_TESTSUITE = "${c-testsuite}/tests/single-exec";
         env.BZIP2_SRC = "${bzip2-src}";
         env.ZLIB_SRC = "${zlib-src}";
@@ -64,6 +70,10 @@
         pkgs.cargo-llvm-cov
         pkgs.clang
         pkgs.shellcheck
+        # clang-format and clang-tidy for tools/cxx-regularize, from the
+        # LLVM release the tool is built against.
+        pkgs.llvmPackages_21.clang-tools
+        cxxRegularize
       ];
       shellEnv = {
         # cargo-llvm-cov needs the llvm tools that match rustc's LLVM.
@@ -72,19 +82,30 @@
         C_TESTSUITE = "${c-testsuite}/tests/single-exec";
         BZIP2_SRC = "${bzip2-src}";
         ZLIB_SRC = "${zlib-src}";
+        CHARYBDIS_CXX_REGULARIZE = cxxRegularizeBin;
       };
     in
     {
       packages.${system} = {
         default = charybdis;
         scylla = scyllaPkg;
+        cxx-regularize = cxxRegularize;
       };
 
-      checks.${system}.build = charybdis;
+      checks.${system} = {
+        build = charybdis;
+        cxx-regularize = cxxRegularize;
+      };
 
       devShells.${system} = {
         # Fast shell: everything except Scylla. CI gates run here.
         default = pkgs.mkShell (shellEnv // { packages = devPackages; });
+        # Building tools/cxx-regularize by hand (cmake -G Ninja, see
+        # scripts/cxx-tool-lint.sh): its compiler, LLVM and clang libraries,
+        # clang-format and clang-tidy.
+        cxx-regularize = cxxRegularize.overrideAttrs (old: {
+          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.llvmPackages_21.clang-tools ];
+        });
         # Full shell: adds the Scylla executable for the end-to-end ledger.
         e2e = pkgs.mkShell (
           shellEnv

@@ -7,6 +7,8 @@ cargo fmt --all --check
 echo "== Lint"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 shellcheck --severity=style scripts/*.sh
+echo "== C++ rewriter (tools/cxx-regularize)"
+nix develop .#cxx-regularize -c ./scripts/cxx-tool-lint.sh
 echo "== Tests"
 cargo test --workspace --locked
 echo "== Coverage"
