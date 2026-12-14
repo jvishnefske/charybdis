@@ -1,0 +1,2 @@
+input.cpp:2:1: [RW-CXX-INCLUDE] header <iostream> kept: not provided by charybdis.hpp
+input.cpp:10:16: [RW-CXX-INCLUDE] std::cout output kept: its format state may change (std::hex)

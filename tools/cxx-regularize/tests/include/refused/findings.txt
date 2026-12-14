@@ -1,0 +1,16 @@
+input.cpp:2:1: [RW-CXX-INCLUDE] header <iostream> kept: not provided by charybdis.hpp
+input.cpp:20:3: [RW-CXX-INCLUDE] printf kept: directive '%5d' not handled
+input.cpp:21:3: [RW-CXX-INCLUDE] printf kept: directive '%x' not handled
+input.cpp:22:3: [RW-CXX-INCLUDE] printf kept: directive '%f' not handled
+input.cpp:23:3: [RW-CXX-INCLUDE] printf kept: %c of something other than a literal of a printable character
+input.cpp:24:3: [RW-CXX-INCLUDE] printf kept: directive '%lld' not handled
+input.cpp:25:17: [RW-CXX-INCLUDE] printf kept: its value is used
+input.cpp:26:7: [RW-CXX-INCLUDE] printf kept: its value is used
+input.cpp:29:3: [RW-CXX-INCLUDE] printf kept: written inside a macro expansion
+input.cpp:30:3: [RW-CXX-INCLUDE] printf kept: a temporary of an argument would be destroyed earlier
+input.cpp:31:3: [RW-CXX-INCLUDE] putchar kept: the argument is not a literal of a printable character
+input.cpp:33:3: [RW-CXX-INCLUDE] std::cout output kept: prints a value of type 'double'
+input.cpp:34:3: [RW-CXX-INCLUDE] std::cout output kept: prints a character that is not a literal
+input.cpp:35:3: [RW-CXX-INCLUDE] std::cout output kept: prints a character that is not a literal
+input.cpp:36:3: [RW-CXX-INCLUDE] std::cout output kept: a manipulator other than std::endl
+input.cpp:37:3: [RW-CXX-INCLUDE] std::cerr output kept: stderr is not rewritten

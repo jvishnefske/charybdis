@@ -1,0 +1,1 @@
+input.cpp:30:22: [RW-CXX-COMMA] comma operator in a return kept: the function returns a class or decltype(auto)

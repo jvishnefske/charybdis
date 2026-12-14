@@ -15,6 +15,8 @@ use std::process::Command;
 
 /// The passes, in the order one round runs them.
 pub const PASSES: &[&str] = &[
+    "include",
+    "comma",
     "for",
     "incdec",
     "default-args",

@@ -1,0 +1,4 @@
+input.cpp:19:25: [RW-CXX-COMMA] comma operator in an initializer kept: not the only automatic local of a declaration statement initialized with '='
+input.cpp:20:28: [RW-CXX-COMMA] comma operator in an initializer kept: not the only automatic local of a declaration statement initialized with '='
+input.cpp:21:33: [RW-CXX-COMMA] comma operator in an initializer kept: a left operand names the variable
+input.cpp:22:31: [RW-CXX-COMMA] comma operator in an initializer kept: the type is decltype(auto)

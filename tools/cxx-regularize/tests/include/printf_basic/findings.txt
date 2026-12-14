@@ -1,0 +1,1 @@
+input.cpp:18:5: [RW-CXX-INCLUDE] printf kept: directive '%-8s' not handled
