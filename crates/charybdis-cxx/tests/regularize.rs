@@ -268,6 +268,8 @@ macro_rules! pass_tests {
 }
 
 pass_tests! {
+    include => "include",
+    comma => "comma",
     for_loops => "for",
     incdec => "incdec",
     default_args => "default-args",

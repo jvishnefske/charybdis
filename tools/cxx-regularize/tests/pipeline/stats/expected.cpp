@@ -1,5 +1,4 @@
 #include "charybdis.hpp"
-#include <cstdio>
 
 // A checksum over a small table, in the types ordinary code uses.
 std::uint32_t checksum(const std::uint8_t *data, std::uint64_t n) {

@@ -1,0 +1,9 @@
+input.cpp:31:47: [RW-CXX-COMMA] comma operator kept: an operand has a dependent type (it may be overloaded)
+input.cpp:36:20: [RW-CXX-COMMA] comma operator inside an expression kept
+input.cpp:39:36: [RW-CXX-COMMA] comma operator in a for-loop header left to the for pass
+input.cpp:42:34: [RW-CXX-COMMA] comma operator inside an expression kept
+input.cpp:43:26: [RW-CXX-COMMA] comma operator inside an expression kept
+input.cpp:44:11: [RW-CXX-COMMA] comma operator kept: written inside a macro expansion
+input.cpp:45:18: [RW-CXX-COMMA] comma operator kept: a temporary of a left operand would be destroyed earlier
+input.cpp:47:4: [RW-CXX-COMMA] overloaded comma operator kept: it is a call, not a sequence
+input.cpp:47:7: [RW-CXX-COMMA] overloaded comma operator kept: it is a call, not a sequence

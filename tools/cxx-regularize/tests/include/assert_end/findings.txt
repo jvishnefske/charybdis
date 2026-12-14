@@ -1,0 +1,1 @@
+input.cpp:18:28: [RW-CXX-INCLUDE] output calls kept: the program can end without flushing stdout or write around its buffer (vector::at)

@@ -1,0 +1,2 @@
+input.cpp:11:5: [RW-CXX-INCLUDE] putchar kept: the argument is not a literal of a printable character
+input.cpp:12:3: [RW-CXX-INCLUDE] putchar kept: the argument is not a literal of a printable character

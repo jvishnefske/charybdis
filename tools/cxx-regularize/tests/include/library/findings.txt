@@ -1,0 +1,1 @@
+input.cpp:7:3: [RW-CXX-INCLUDE] output calls kept: without --whole-program the rest of the program may end abnormally and lose output that stdio still buffers

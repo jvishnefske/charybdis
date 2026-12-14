@@ -1,0 +1,2 @@
+input.cpp:26:8: [RW-CXX-COMMA] 2 constructor arguments have side effects: their order of evaluation is unspecified (left as written)
+input.cpp:28:30: [RW-CXX-COMMA] 2 arguments have side effects: their order of evaluation is unspecified (left as written)
