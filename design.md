@@ -178,3 +178,71 @@ The Rust stage runs locally in the e2e shell, not in CI: the Scylla closure
 (OCaml 5.0, clangml, LLVM 15, KaRaMeL) is built from source by Scylla's own
 flake and is not in a binary cache. CI runs LED-1, LED-2 and LED-4 and
 checks the recorded Rust column for consistency.
+
+## The C++ track (`charybdis-cxx`)
+
+A second, independent track: a subset of C++ ("regular C++", S) that maps
+one to one onto a subset R of safe Rust, and a rewriter that moves
+ordinary C++ into S. The definition is [docs/bijection.md](docs/bijection.md),
+the rewriting passes are [docs/cxx-passes.md](docs/cxx-passes.md). It
+shares nothing with the C track but the clang JSON approach of D-1 and the
+ledger discipline.
+
+```
+C++ ──cxx-regularize (LibTooling, passes to a fixpoint)──▶ regular C++
+regular C++ ──cxx_import──▶ core tree ──rust_print──▶ safe Rust
+safe Rust ──rust_parse──▶ core tree ──cxx_print──▶ regular C++
+```
+
+### D-5 One core tree, explicit about what either language leaves implicit
+
+Both translations go through one syntax tree (`core.rs`). A Rust `&x` that
+C++ writes `x`, a C++ copy that Rust writes `.clone()`, a `std::move(x)`
+that Rust writes `x`, a Rust `*p` that C++ writes `p` are nodes of their
+own, so the printers need no types and each round-trip law reduces to
+"import inverts print" on each side. What is derived (mutability, derives,
+positions) is not stored: positions compare equal, so `==` on trees is
+equality of programs.
+
+### D-6 The C++ side reads clang's JSON AST with the runtime precompiled
+
+A unit that includes the standard headers dumps to about 330 MB of JSON.
+Precompiling the runtime header (`charybdis.hpp`, which includes every
+standard header S uses) and parsing with `-include-pch` leaves only the
+program's declarations in the dump (about 70 KB, 0.2 s). Integer types are
+read from the spelled type, never clang's canonical one: `std::size_t` and
+`std::uint64_t` are the same C++ type and different Rust types.
+
+### D-7 C++ semantics through helpers, Rust's through its own operators
+
+Every operation whose meaning differs (signed overflow, promotions of
+narrow types, division, shifts) is a `cb::` function in C++ that computes
+Rust's result or aborts where Rust panics; Rust is built with
+`overflow-checks = true` and `panic = "abort"`. Bounds and empty-optional
+checks come from standard library hardening, turned on by the header.
+Both sides flush after every print, so output before an abort agrees.
+
+### D-8 The rewriter is a LibTooling program, one visitor per pass
+
+`tools/cxx-regularize` (C++, built by nix against llvmPackages_21) runs
+one pass per invocation (RecursiveASTVisitor + Rewriter); the Rust driver
+(`rewrite.rs`) composes the passes to a fixpoint over a file or a
+compilation database. The JSON AST cannot be rewritten in place; source
+rewriting needs clang's own source ranges.
+
+### Requirements
+
+| Id | Requirement | Test |
+|---|---|---|
+| CXX-1 | Importing what the C++ printer wrote gives back the tree, for a fixture of every S0 construct; the printed C++ builds and runs as recorded. | `cxx_roundtrip::every_s0_fixture_round_trips_through_cxx`, `cxx_print_run::*` |
+| CXX-2 | Parsing what the Rust printer wrote gives back the tree, and the Rust builds with rustc and behaves as recorded, for S0 and S1 fixtures. | `rust_roundtrip::*` |
+| CXX-3 | Every rule reports at the right `line:col` (R-CXX, R-CORE, R-RS), and every rule has a test. | `cxx_rules::every_rule_rejects_its_sample_at_the_right_place`, `rust_reject::every_rule_has_a_test` and one test per rule |
+| CXX-4 | The lenient spellings of bijection.md §5.3 import as their canonical form. | `cxx_rules::lenient_spellings_canonicalise`, `items_may_come_in_any_order`, `rust_lenient::*` |
+| CXX-5 | Every runtime helper computes what Rust's operator computes on every edge case of every integer type, aborting exactly where Rust panics (34,555 cases). | `runtime_matches_rust_operators::*` |
+| CXX-6 | L1 on generated programs: for every seed, the program passes the checker, both importers invert their printers, and the Rust has no `unsafe` and no extra `allow` (L4). | `gen_laws::prop_l1` (300 seeds by default; 1,000 measured) |
+| CXX-7 | L2 on generated programs: the C++ and the Rust print the same and end the same way. | `gen_laws::prop_l2` (ignored by default, run by `scripts/cxx-ledger.sh`) |
+| CXX-8 | The generator makes well-typed programs inside S with every construct, deterministically. | `gen_structure::*` |
+| CXX-9 | Corpus ledger: for every program in `corpus/cxx`, the original, the rewritten C++, the Rust and the canonical C++ behave the same; both round trips are exact; reject samples keep their rule. A behaviour difference, an inexact round trip or an `unsafe` token can never be recorded; the ledger is a two-way ratchet. | `cxx_ledger::cxx_corpus_ledger`, `ledger::tests::*`; `corpus/ledger/cxx.txt` |
+| CXX-10 | Every rewriting pass gives its golden output, changes nothing on a second run, reports what it refuses, and keeps behaviour on every test program; all passes composed reach a fixpoint and keep behaviour. | `regularize::*`, cases under `tools/cxx-regularize/tests/` |
+| CXX-11 | φ regressions the ledger found stay fixed. | `phi_regressions::*` |
+| CXX-12 | `charybdis cxx ...` reaches the C++ track. | `tests::cxx_commands_go_to_the_cxx_track` |

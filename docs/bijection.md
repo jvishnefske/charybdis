@@ -56,7 +56,7 @@ for its core tree: `canon_cxx(s) = cxx_print(cxx_import(s))`,
 | L1b | φ(ψ(r)) = canon_rust(r), byte for byte, for every r in φ(S) | the same, starting from the Rust side |
 | L1c | `rust_parse(rust_print(t)) = t` and `cxx_import(cxx_print(t)) = t` for every core tree t the generator makes | property test; L1a and L1b follow from it |
 | L2 | s built as C++ (clang++, `-std=c++23`) and φ(s) built with rustc (`panic = "abort"`, `overflow-checks = true`) print the same bytes on stdout and end the same way: the same exit code, or both killed by SIGABRT | ledger column L2 over the corpus; ignored-by-default property test `prop_l2` over generated programs, run by the ledger script |
-| L3 | every input outside S (resp. R) is rejected with at least one finding `file:line:col: [RULE] message`, and nothing is emitted; no rule fires on a program in S | reject samples in `corpus/cxx/reject`, each naming the rule it must produce; every accepted corpus program |
+| L3 | every input outside S (resp. R) is rejected with at least one finding `file:line:col: [RULE] message`, and nothing is emitted; no rule fires on a program in S | the 63 reject samples in `corpus/cxx/reject`, each naming the rule it must produce (ledger); a located test per rule; every accepted corpus program |
 | L4 | φ(s) contains no `unsafe` token, and no `#[allow]` other than the two in the fixed prelude (§5) | test `no_unsafe_anywhere` greps every Rust output of every test and corpus run |
 
 What L1 and L2 do and do not establish is in §9.
@@ -191,6 +191,14 @@ same rule applies.
 | `Result` | `Ok(e)`, `Err(e)`, `r.is_ok()`, `r.unwrap()`, `r.unwrap_err()` | `std::expected<T, E>{std::in_place, e}`, `std::unexpected(e)`, `r.has_value()`, `r.value()`, `r.error()` |
 | closure | `let f = \|x: i32\| -> i32 { x + k };`, `f(1)` | `const auto f = [&](std::int32_t x) -> std::int32_t { return cb::add(x, k); };`, `f(1)` |
 
+Restrictions that keep S1 bijective and defined: a struct is the payload
+of at most one sum type (so a sum `match` prints with a definite type); a
+type with a destructor is never copied, never a temporary, and holds at
+most one field with a destructor, only if it has its own (C++ destroys
+fields in reverse declaration order, Rust in declaration order); a moved
+variable is not used until it is assigned again; closures capture by
+shared reference, do not assign their captures, and are only called.
+
 Generic lambdas are outside the image: a Rust closure cannot be generic, so
 the owner's reference rewriter (function template → generic lambda) leaves
 S. Function templates stay function templates; their image is a generic
@@ -215,7 +223,11 @@ block and its `impl Drop`), then functions in source order, then the fixed
 mod cb;
 ```
 
-Integer literals carry a suffix unless they are `i32`. Parentheses appear
+Integer literals carry a suffix unless they are `i32`; an `i32` literal
+that is the operand of `as` or the receiver of a method keeps its suffix
+too (`-5i32 as u32`, `5i32.wrapping_add(x)`), because rustc types an
+unsuffixed literal from the cast target and cannot pick the method of
+one. Parentheses appear
 only where precedence requires them (and around nested comparisons, which
 Rust does not chain). Every `let` has a type, except a closure's.
 
@@ -241,7 +253,14 @@ which is why L1 is stated against `canon`:
   `std::numeric_limits<T>::max()` is a literal.
 - Rust: `return e;` as the last statement is the tail `e`; field init
   shorthand `P { x }` is `P { x: x }`; `while true` is `loop`; `let mut`
-  on a local that is never mutated is `let`; `i32::MAX` is a literal.
+  on a local that is never mutated is `let`; `i32::MAX` is a literal; an
+  unsuffixed literal where the position fixes its type (a `let` with a
+  type, an argument, an operand next to a typed one) has that type;
+  `vec![]` is `Vec::new()`; a unit call without its semicolon at the end
+  of a block is a statement.
+- Both: an arm body (of a `match`/`switch`) whose only statement is a
+  nested block is that block (`core::normalize`); Rust's printer cannot
+  keep the extra braces, and they declare nothing.
 
 ## 6. Semantics: why S has no undefined behaviour
 
@@ -277,19 +296,22 @@ is the same.
 | out-of-bounds `[]`, `front`, `back`, `pop_back`, empty `optional` access | `charybdis.hpp` turns on standard library hardening (`_GLIBCXX_ASSERTIONS`, libc++ hardening; C++26 P3471): an abort, where Rust panics. The header must come first (it `#error`s otherwise) |
 | uninitialised reads | every variable is initialised at its declaration (R-CXX-UNINIT) |
 | dangling references | references and views exist only as parameters, loop variables and match bindings (R-CXX-REF-LOCAL), plus view locals initialised from a literal or a view parameter; no function returns one (R-CXX-REF-RETURN); no field holds one (R-CXX-REF-FIELD) |
-| iterator invalidation | the body of a `for` over a container does not mutate the container's root variable (R-CXX-FOR-MUT) |
+| iterator invalidation | the body of a `for` over a container does not mutate the container's root variable (R-CORE-FOR-MUT) |
 | raw pointers, `new`/`delete`, pointer arithmetic | not in S (R-CXX-POINTER) |
-| use after move | (S1) a moved variable is not mentioned again (R-CXX-USE-AFTER-MOVE) |
+| use after move | (S1) a moved variable is not used again before it is assigned (R-CORE-USE-AFTER-MOVE, a data-flow analysis) |
 
 ### 6.3 Aliasing: what the borrow checker would reject
 
 Rust forbids a `&mut` that overlaps any other live reference. S keeps
 references so short-lived that one rule at each call suffices:
 
-- **R-CXX-ALIAS**: in a call, an argument bound to `T&` or `std::span<T>`
+- **R-CORE-ALIAS**: in a call, an argument bound to `T&` or `std::span<T>`
   (a mutable borrow) must be a place whose root variable no other argument
   mentions. `swap(a[0], a[1])` is rejected (Rust rejects it too);
-  `f(a, b)` with distinct roots is fine.
+  `f(a, b)` with distinct roots is fine. A `T&` parameter passed on to a
+  `const T&` parameter is a shared reborrow: other arguments may read
+  through it (`f(p.x, p)`) but not pass it to another call or borrow it
+  mutably (`k(p, h(p))`, which rustc rejects).
 - Since references live only as parameters, two reference parameters of
   one function never overlap: every call site was checked.
 - A method of a built-in type that mutates its receiver (`push_back`) may
@@ -300,7 +322,7 @@ references so short-lived that one rule at each call suffices:
 
 Rust evaluates operands and arguments left to right. C++ leaves the order
 of function arguments and of most binary operands unspecified (clang and
-gcc differ), and S's helpers are function calls. **R-CXX-ORDER**: among
+gcc differ), and S's helpers are function calls. **R-CORE-ORDER**: among
 the operands of one operator or the arguments of one call, if one contains
 a call that can print or mutate (a function of the program, a print, a
 mutating method), no other may contain anything that can abort or have an
@@ -309,11 +331,15 @@ Short-circuit operators, `?:` and assignment (right side first, then the
 place, in both languages since C++17) are sequenced and exempt. The rule
 is on the core, so R satisfies it too: a Rust program that relies on
 left-to-right order across such operands is outside R and is reported
-(R-RS-ORDER), with the fix (bind the first operand with `let`).
+with the same finding (R-CORE-ORDER) and the fix (bind the first operand
+with `let`). A function of the program counts as effectful when it can
+print or mutate what its caller sees: it prints, takes a `&mut`, or calls
+such a function (computed over the call graph); possible non-termination
+is not counted.
 
 ### 6.5 Control flow
 
-- A non-`void` function returns on every path (R-CXX-NORETURN); flowing
+- A non-`void` function returns on every path (R-CORE-RETURN); flowing
   off its end is undefined in C++ and does not compile in Rust.
 - `break` never appears inside a `switch` except as the last statement of
   an arm (in Rust, `break` in a `match` leaves the loop; in C++ it leaves
@@ -342,8 +368,13 @@ left-to-right order across such operands is outside R and is reported
 | generic lambdas | Rust closures cannot be generic | R-CXX-LAMBDA |
 | anything else clang shows us | never guessed | R-CXX-UNSUPPORTED |
 
-The full list of rule ids, each with a reject sample, is in
-`corpus/cxx/reject/` and `crates/charybdis-cxx/src/rules.rs`.
+The rule ids are listed with a one-line description in
+`cxx_import::RULES` (R-CXX-*, what clang shows that S does not have),
+`check::RULES` (R-CORE-*, the rules of §6 stated on the core, which both
+sides obey) and `rust_parse::RULES` (R-RS-*, Rust outside R). Each has a
+located test (`tests/cxx_rules.rs`, `tests/rust_reject.rs`), and the
+C++-facing ones a reject sample in `corpus/cxx/reject/` whose first line
+names the rule the ledger requires.
 
 ## 8. Stages
 
