@@ -17,11 +17,13 @@
 //!   C++ into the subset.
 
 pub mod check;
+pub mod cli;
 pub mod core;
 pub mod cxx_import;
 pub mod cxx_print;
 pub mod gen;
 pub mod harness;
+pub mod ledger;
 pub mod rewrite;
 pub mod rust_parse;
 pub mod rust_print;

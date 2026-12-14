@@ -35,6 +35,7 @@ dependencies = [
 name = "charybdis"
 version = "0.1.0"
 dependencies = [
+ "charybdis-cxx",
  "charybdis-frontend",
  "charybdis-ir",
  "charybdis-passes",
