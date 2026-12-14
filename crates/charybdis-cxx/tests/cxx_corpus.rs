@@ -175,3 +175,16 @@ fn reject_samples_name_their_rule() {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn rewrite_inputs_are_outside_the_subset() {
+    // Ordinary C++ for the rewriting passes: each is outside S.
+    let files = programs("rewrite");
+    assert!(!files.is_empty());
+    let failures = par(&files, |path| {
+        import(path)
+            .is_ok()
+            .then(|| format!("{}: accepted", path.display()))
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

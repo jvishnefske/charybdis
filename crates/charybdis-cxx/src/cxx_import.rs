@@ -101,6 +101,12 @@ fn import_named(src: &str, file: &str) -> Result<Program, Vec<Finding>> {
         .filter(|b| b.ends_with(".cpp") || b.ends_with(".cc") || b.ends_with(".cxx"))
         .unwrap_or_else(|| "input.cpp".into());
     let mut findings = include_findings(src, file);
+    if findings.iter().any(|f| f.rule == "R-CXX-INCLUDE") {
+        // Another header would be parsed (and dumped) in full, hundreds
+        // of megabytes for the standard ones: the include is reason
+        // enough to reject, so clang is not run.
+        return Err(findings);
+    }
     let dump = match clang::dump(src, &base) {
         Ok(d) => d,
         Err(e) => {
