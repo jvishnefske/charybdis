@@ -32,6 +32,7 @@ pub const PASSES: &[&str] = &[
     "casts",
     "arith",
     "int-types",
+    "const",
     "templates",
 ];
 

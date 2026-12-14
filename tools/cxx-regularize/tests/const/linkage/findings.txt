@@ -1,0 +1,1 @@
+input.cpp:5:29: [RW-CXX-CONST] parameter 'v' of 'sum' not made const&: the function has external linkage and the program is not whole
