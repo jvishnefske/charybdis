@@ -1,0 +1,6 @@
+input.cpp:7:25: [RW-CXX-TEMPLATES] template 'pickOf' kept unconstrained: another function template is named 'pickOf'
+input.cpp:8:25: [RW-CXX-TEMPLATES] template 'pickOf' kept unconstrained: another function template is named 'pickOf'
+input.cpp:11:27: [RW-CXX-TEMPLATES] template 'width' kept unconstrained: it has an explicit specialization
+input.cpp:15:28: [RW-CXX-TEMPLATES] template 'who' kept unconstrained: its body reads its own signature (__PRETTY_FUNCTION__ or std::source_location)
+input.cpp:18:25: [RW-CXX-TEMPLATES] template 'unusedTpl' kept unconstrained: it is never instantiated
+input.cpp:21:25: [RW-CXX-TEMPLATES] template 'ident' kept unconstrained: a dependent call of it is tested in a requires-expression or a declaration, where an ambiguous call is false rather than an error

@@ -275,6 +275,7 @@ pass_tests! {
     casts => "casts",
     arith => "arith",
     int_types => "int-types",
+    templates => "templates",
 }
 
 /// Every program among the pass cases, and the pipeline cases, through the
