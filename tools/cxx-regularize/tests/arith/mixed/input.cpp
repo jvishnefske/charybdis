@@ -22,6 +22,10 @@ int main() {
   std::vector<int> v = {4, 8, 15, 16, 23, 42};
   std::size_t n = v.size();
   std::printf("%ld %zu %d\n", average(v), n * 2 + 1, n == 6);
+  // A pointer difference is not integer arithmetic: it stays.
+  const int *first = &v[1];
+  const int *last = &v[4];
+  std::printf("%ld\n", last - first);
   char c = 'A';
   std::printf("%d %d\n", c + 1, c == 'A');
   return 0;
