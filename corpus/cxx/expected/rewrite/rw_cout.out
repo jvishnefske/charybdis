@@ -1,0 +1,8 @@
+name: fib
+0 -> 5
+1 -> 8
+2 -> 13
+total 26
+even? true
+hi, fib
+exit: 0

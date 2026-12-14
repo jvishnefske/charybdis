@@ -1,0 +1,9 @@
+int -17
+unsigned 4000000000
+long -9000000000
+size 123456789012
+string hello
+all: -17 4000000000 -9000000000 123456789012 hello!
+length of "hello" is 5
+100% done
+exit: 3

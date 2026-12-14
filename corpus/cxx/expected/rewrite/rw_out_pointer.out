@@ -1,0 +1,6 @@
+47 / 5 = 9 rem 2
+-47 / 5 = -9 rem -2
+skip 1
+digit total = 10
+min -4 max 30
+exit: 0
