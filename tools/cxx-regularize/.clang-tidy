@@ -1,0 +1,39 @@
+# Static analysis of tools/cxx-regularize, run by scripts/cxx-tool-lint.sh
+# with every warning an error. Disabled checks, and why:
+# - bugprone-easily-swappable-parameters: fires on every (Begin, End) pair.
+# - misc-include-cleaner: does not model LLVM's umbrella headers.
+# - misc-non-private-member-variables-in-classes: Session exposes the AST
+#   context, source manager and options as plain references on purpose.
+# - misc-use-anonymous-namespace / misc-use-internal-linkage: every pass
+#   already lives in an anonymous namespace; these misfire on the registry.
+# - modernize-use-trailing-return-type: a style, not a defect.
+# - readability-identifier-length, readability-magic-numbers: short names
+#   (S, R, E) and bit widths are the LLVM idiom.
+# - readability-function-cognitive-complexity: AST visitors are switches.
+# - readability-convert-member-functions-to-static: visitor callbacks.
+# - misc-no-recursion: the AST is a tree; walking it is recursive.
+# - cert-err58-cpp: llvm::cl options and the pass registry are static
+#   objects by LLVM's design; an exception there ends the process anyway.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  cert-*,
+  -cert-err58-cpp,
+  clang-analyzer-*,
+  misc-*,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  -misc-non-private-member-variables-in-classes,
+  -misc-use-anonymous-namespace,
+  -misc-use-internal-linkage,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  performance-*,
+  readability-*,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-function-cognitive-complexity,
+  -readability-convert-member-functions-to-static
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'tools/cxx-regularize/src/.*'
