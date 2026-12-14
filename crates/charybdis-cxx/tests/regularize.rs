@@ -285,6 +285,7 @@ pass_tests! {
     casts => "casts",
     arith => "arith",
     int_types => "int-types",
+    const_ => "const",
     templates => "templates",
 }
 

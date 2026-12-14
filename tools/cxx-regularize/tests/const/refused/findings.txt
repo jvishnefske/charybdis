@@ -1,0 +1,7 @@
+input.cpp:9:25: [RW-CXX-CONST] parameter 'scale' of 'area' not made const&: the function is virtual
+input.cpp:12:31: [RW-CXX-CONST] parameter 'x' of 'twice' not made const&: the function is a template
+input.cpp:14:27: [RW-CXX-CONST] parameter 'x' of 'read_only' not made const&: its address is taken
+input.cpp:24:7: [RW-CXX-CONST] 'captured' not made const: it is captured by a lambda
+input.cpp:26:7: [RW-CXX-CONST] 'typed' not made const: it is named in decltype
+input.cpp:29:7: [RW-CXX-CONST] 'a' not made const: its declaration declares a variable that is modified
+input.cpp:36:7: [RW-CXX-CONST] 't' not made const: it is passed to an indirect call
