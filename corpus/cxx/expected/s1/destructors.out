@@ -1,0 +1,22 @@
+after a
+using 2
+end of block
+drop guard 2
+using 10
+drop guard 10
+continue
+drop guard 11
+using 12
+drop guard 12
+using 20
+leaving scoped
+drop guard 20
+using 30
+using 3
+using 1
+end of main
+drop guard 3
+drop owner 7
+drop guard 30
+drop guard 1
+exit: 0
