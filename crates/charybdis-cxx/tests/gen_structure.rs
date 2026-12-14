@@ -559,6 +559,9 @@ struct Checker<'a> {
     in_match: bool,
     fn_index: usize,
     loop_vars: BTreeSet<String>,
+    /// `i32` range variables: Rust infers their type from the literal
+    /// bounds, too late for method resolution.
+    inferred: BTreeSet<String>,
 }
 
 type R<T> = Result<T, String>;
@@ -665,6 +668,7 @@ impl<'a> Checker<'a> {
             in_match: false,
             fn_index: 0,
             loop_vars: BTreeSet::new(),
+            inferred: BTreeSet::new(),
         }
     }
 
@@ -993,6 +997,9 @@ impl<'a> Checker<'a> {
                     c.scopes.push(Vec::new());
                     c.declare(var, Ty::Int(*ty), Kind::LoopVar)?;
                     c.loop_vars.insert(var.clone());
+                    if *ty == Int::I32 {
+                        c.inferred.insert(var.clone());
+                    }
                     let r = c.block(body);
                     c.scopes.pop();
                     r
@@ -1194,6 +1201,32 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// True when Rust knows the type of the integer expression `e` without
+    /// its context: it holds a read of a variable with a declared type
+    /// where the type flows to the result. Unsuffixed (`i32`) literals and
+    /// `i32` range variables do not count; a unary operator passes the
+    /// context's type down to its operand, a binary one unifies its sides.
+    fn anchored(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(n) => !self.inferred.contains(n),
+            ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Deref(_) => {
+                root(e).is_some_and(|r| !self.inferred.contains(r))
+            }
+            ExprKind::Int { .. } | ExprKind::Bool(_) => false,
+            ExprKind::Unary { e, .. } => self.anchored(e),
+            ExprKind::Binary { l, r, .. } => self.anchored(l) || self.anchored(r),
+            ExprKind::Cond { t, f, .. } => self.anchored(t) || self.anchored(f),
+            ExprKind::Method { recv, m, .. } => match m {
+                Method::WrappingAdd
+                | Method::WrappingSub
+                | Method::WrappingMul
+                | Method::WrappingNeg => self.anchored(recv),
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+
     fn ty_of(&self, e: &Expr) -> R<Ty> {
         Ok(match &e.kind {
             ExprKind::Int { value, ty } => {
@@ -1256,6 +1289,13 @@ impl<'a> Checker<'a> {
                 ensure(!matches!(e.kind, ExprKind::Int { .. }), || {
                     "cast of a literal".into()
                 })?;
+                if t == Ty::Int(Int::I32) {
+                    // Otherwise rustc types the literals from the cast's
+                    // target.
+                    ensure(self.anchored(e), || {
+                        format!("an i32 cast operand of unknown type: {e:?}")
+                    })?;
+                }
                 let ok = match kind {
                     CastKind::As => matches!(t, Ty::Int(_) | Ty::Bool) || self.is_enum(&t),
                     CastKind::Checked => matches!(t, Ty::Int(_)),
@@ -1335,6 +1375,20 @@ impl<'a> Checker<'a> {
                     "a literal receiver".into()
                 })?;
                 let at: Vec<Ty> = args.iter().map(|a| self.ty_of(a)).collect::<R<_>>()?;
+                let wrapping = matches!(
+                    m,
+                    Method::WrappingAdd
+                        | Method::WrappingSub
+                        | Method::WrappingMul
+                        | Method::WrappingNeg
+                );
+                if wrapping && rt == Ty::Int(Int::I32) {
+                    // An `i32` receiver needs a type Rust knows (E0689
+                    // otherwise).
+                    ensure(self.anchored(recv), || {
+                        format!("an i32 receiver of unknown type: {recv:?}")
+                    })?;
+                }
                 let inner = |t: &Ty| -> Option<Ty> {
                     match t {
                         Ty::Array(e, _)
