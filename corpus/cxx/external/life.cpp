@@ -67,9 +67,9 @@ int main() {
   g[4UZ][6UZ] = std::uint8_t{1};
   g[4UZ][7UZ] = std::uint8_t{1};
   std::uint32_t live = 0U;
-  for (const std::uint32_t gen : cb::range(0U, 5U)) {
+  for (const std::uint32_t round : cb::range(0U, 5U)) {
     cb::print("generation ");
-    cb::println(gen);
+    cb::println(round);
     live = show(g);
     g = step(g);
   }

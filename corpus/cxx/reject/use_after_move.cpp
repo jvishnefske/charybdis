@@ -1,4 +1,4 @@
-// expect: R-CXX-USE-AFTER-MOVE
+// expect: R-CORE-USE-AFTER-MOVE
 // why: (S1) a vector is read after std::move gave it away; in Rust the moved variable cannot be mentioned again.
 #include "charybdis.hpp"
 

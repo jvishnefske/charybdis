@@ -1,4 +1,4 @@
-// expect: R-CXX-ALIAS
+// expect: R-CORE-ALIAS
 // why: the same vector is passed as a mutable span and a shared span in one call, a &mut borrow overlapping a & borrow.
 #include "charybdis.hpp"
 

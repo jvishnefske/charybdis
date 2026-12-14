@@ -1,4 +1,4 @@
-// expect: R-CXX-ORDER
+// expect: R-CORE-ORDER
 // why: a printing call and an indexing that can abort are arguments of one call, so whether the print happens before an abort is unspecified in C++.
 #include "charybdis.hpp"
 

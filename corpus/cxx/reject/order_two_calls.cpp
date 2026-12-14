@@ -1,4 +1,4 @@
-// expect: R-CXX-ORDER
+// expect: R-CORE-ORDER
 // why: two printing functions are arguments of one call, and C++ leaves their order unspecified where Rust goes left to right.
 #include "charybdis.hpp"
 
