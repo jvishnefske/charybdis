@@ -246,7 +246,16 @@ inline const clang::Stmt *valueConsumer(const Session &S, const clang::DeclRefEx
   if (ICE == nullptr || ICE->getCastKind() != clang::CK_LValueToRValue) {
     return nullptr;
   }
-  return parentSkippingParens(S, ICE, Child);
+  P = parentSkippingParens(S, ICE, Child);
+  // A qualification conversion (`T *` to `const T *`, as for the object of
+  // a const member function called through `->`) keeps the same pointer.
+  while (const auto *NoOp = llvm::dyn_cast_or_null<clang::ImplicitCastExpr>(P)) {
+    if (NoOp->getCastKind() != clang::CK_NoOp) {
+      break;
+    }
+    P = parentSkippingParens(S, NoOp, Child);
+  }
+  return P;
 }
 
 // The location of the first token of the type in a declaration: after the

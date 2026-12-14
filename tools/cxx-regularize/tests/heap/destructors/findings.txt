@@ -1,0 +1,1 @@
+input.cpp:32:11: [RW-CXX-HEAP] owning pointer 'early' kept: its type has a destructor and the delete is not the last statement of the block
