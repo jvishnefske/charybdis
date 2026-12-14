@@ -30,6 +30,8 @@ Commands:
   ledger <corpus> --ledger <file> [--scylla] [--update]
                             run the differential ledger over a corpus
   compdb <make-n-log>       turn `make -n` output into compile_commands.json
+  cxx <command> ...         the C++ track: regular C++ <-> safe Rust
+                            (`charybdis cxx help`; docs/bijection.md)
   version                   print the version
 ";
 
@@ -240,6 +242,10 @@ fn command(a: &Args, out: &mut String) -> Result<u8, String> {
 /// Exit codes: 0 success, 1 the project is outside the subset, 2 usage or
 /// front-end error.
 pub fn run(args: &[String]) -> (u8, String, String) {
+    // The C++ track has its own command line (crates/charybdis-cxx).
+    if args.first().map(String::as_str) == Some("cxx") {
+        return charybdis_cxx::cli::run(&args[1..]);
+    }
     let a = parse(args);
     let mut out = String::new();
     match command(&a, &mut out) {
@@ -284,6 +290,18 @@ mod tests {
         let a = parse(&s(&["emit", "x.c", "--", "-DA", "-Iinc"]));
         assert_eq!(a.pos, s(&["emit", "x.c"]));
         assert_eq!(a.flags, s(&["-DA", "-Iinc"]));
+    }
+
+    #[test]
+    fn cxx_commands_go_to_the_cxx_track() {
+        let (code, _, err) = run(&s(&["cxx", "help"]));
+        assert_eq!(code, 2);
+        assert!(err.contains("charybdis cxx"));
+        let dir = std::env::temp_dir().join(format!("charybdis-cxx-cli-{}", std::process::id()));
+        let (code, out, _) = run(&s(&["cxx", "runtime", "-o", dir.to_str().unwrap()]));
+        assert_eq!(code, 0, "{out}");
+        assert!(dir.join("charybdis.hpp").is_file() && dir.join("cb.rs").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

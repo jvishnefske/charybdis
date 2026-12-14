@@ -592,7 +592,22 @@ impl<'p> Pr<'p> {
             }
             ExprKind::Cast { kind, ty: t, e: x } => match kind {
                 CastKind::As => {
-                    let o = self.expr(x).at_least(P_AS);
+                    // rustc types an unsuffixed literal from the cast's
+                    // target (`-5 as u32` is a negated `u32`), so a literal
+                    // operand always carries its suffix.
+                    let o = match &x.kind {
+                        ExprKind::Int { value, ty: it } => {
+                            let s = int_lit(*value, *it, true);
+                            let prec = if s.starts_with('-') {
+                                P_UNARY
+                            } else {
+                                P_POSTFIX
+                            };
+                            Text::new(s, prec)
+                        }
+                        _ => self.expr(x),
+                    }
+                    .at_least(P_AS);
                     let bare = o.bare_struct;
                     let mut r = Text::new(format!("{} as {}", o.text, t.rust()), P_AS);
                     r.ends_cast = true;

@@ -14,3 +14,4 @@ workspace = true
 charybdis-ir = { path = "../charybdis-ir" }
 charybdis-frontend = { path = "../charybdis-frontend" }
 charybdis-passes = { path = "../charybdis-passes" }
+charybdis-cxx = { path = "../charybdis-cxx" }
