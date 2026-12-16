@@ -1,0 +1,19 @@
+[package]
+name = "cxx-rust-exp"
+description = "Design-decision experiments for the C++ subset <-> safe Rust bijection (Q1-Q6)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+charybdis-cxx = { path = "../../crates/charybdis-cxx" }
+charybdis-frontend = { path = "../../crates/charybdis-frontend" }
+charybdis-ir = { path = "../../crates/charybdis-ir" }
+serde_json = { workspace = true }
+syn = { version = "2", features = ["full", "extra-traits", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
