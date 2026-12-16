@@ -82,10 +82,12 @@ pub fn run(p: &mut Program) {
     let mut out: Vec<TypeDecl> = Vec::new();
     let mut done: BTreeSet<String> = BTreeSet::new();
     let mut self_types: BTreeMap<String, QType> = BTreeMap::new();
+    let mut emitted_typedefs: Vec<(usize, QType)> = Vec::new();
     let mut typedef_for = |out: &mut Vec<TypeDecl>, tag: &str, ty: QType, loc: &Loc| {
         if done.insert(tag.to_string()) {
             let name = canon[tag].clone();
             self_types.insert(name.clone(), ty.clone());
+            emitted_typedefs.push((out.len(), ty.clone()));
             out.push(TypeDecl::Typedef(Typedef {
                 name,
                 ty,
@@ -136,11 +138,11 @@ pub fn run(p: &mut Program) {
         _ => None,
     };
     p.for_each_type_mut(&mut |t| map_type(t, &by_name));
-    for t in &mut p.types {
-        if let TypeDecl::Typedef(td) = t {
-            if td.ty.ty == Type::Named(td.name.clone()) {
-                td.ty = self_types[&td.name].clone();
-            }
+    // Restore the canonical typedefs that `typedef_for` emitted; `by_name`
+    // rewrote their target tag into a self-reference.
+    for (idx, ty) in emitted_typedefs {
+        if let TypeDecl::Typedef(td) = &mut p.types[idx] {
+            td.ty = ty;
         }
     }
 
@@ -313,5 +315,44 @@ mod tests {
         assert!(c.contains("typedef int sign;\n"), "{c}");
         assert_eq!(print::var_decl(&p.globals[0].var), "static int g = -1");
         assert!(p.enum_def("sign").is_none());
+    }
+
+    #[test]
+    fn self_referential_typedef_does_not_panic_or_clobber_canonical_typedefs() {
+        // A typedef that names itself (valid C11 when redeclaring a system
+        // typedef, or produced from malformed clang JSON) was not emitted by
+        // `canon` and must not be mistaken for a canonical tag typedef.
+        let mut p = Program::default();
+        p.types.push(TypeDecl::Typedef(Typedef {
+            name: "T".into(),
+            ty: QType::named("T"),
+            loc: Loc::default(),
+        }));
+        p.types.push(rec("T", vec![("x", QType::int())]));
+        run(&mut p);
+        let c = types_text(&p);
+        assert!(c.contains("typedef T T;\n"), "{c}");
+        assert!(c.contains("typedef struct T T_t;\nstruct T {\n"), "{c}");
+
+        // Even when a canonical tag typedef shares a name with an unlinked
+        // self-referential typedef, only the canonical typedef is restored.
+        let mut q = Program::default();
+        q.types.push(TypeDecl::Typedef(Typedef {
+            name: "S".into(),
+            ty: st("s"),
+            loc: Loc::default(),
+        }));
+        q.types.push(TypeDecl::Typedef(Typedef {
+            name: "S".into(),
+            ty: QType::named("S"),
+            loc: Loc::default(),
+        }));
+        q.types.push(rec("s", vec![("next", st("s").ptr_to())]));
+        run(&mut q);
+        let c = types_text(&q);
+        assert!(
+            c.contains("typedef struct s S;\ntypedef S S;\nstruct s {\n  S *next;\n};\n"),
+            "{c}"
+        );
     }
 }
