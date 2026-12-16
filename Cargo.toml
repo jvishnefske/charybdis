@@ -6,6 +6,7 @@ members = [
     "crates/charybdis-frontend",
     "crates/charybdis-passes",
     "crates/charybdis-cxx",
+    "experiments/cxx-rust",
 ]
 
 [workspace.package]

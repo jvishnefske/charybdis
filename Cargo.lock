@@ -92,6 +92,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cxx-rust-exp"
+version = "0.1.0"
+dependencies = [
+ "charybdis-cxx",
+ "charybdis-frontend",
+ "charybdis-ir",
+ "proc-macro2",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
