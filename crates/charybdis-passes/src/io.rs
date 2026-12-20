@@ -28,11 +28,17 @@ pub const RT_H: &str = "\
 /* charybdis runtime: the only I/O the regular subset has. */
 #ifndef CHARYBDIS_RT_H
 #define CHARYBDIS_RT_H
+#ifdef __cplusplus
+extern \"C\" {
+#endif
 void cb_put_bytes(const unsigned char *s, unsigned int n);
 void cb_put_i64(long long v);
 void cb_put_u64(unsigned long long v);
 void cb_put_hex(unsigned long long v);
 void cb_put_char(unsigned char c);
+#ifdef __cplusplus
+}
+#endif
 #endif
 ";
 

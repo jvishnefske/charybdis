@@ -6,6 +6,7 @@
 //! | RW-3 `promotions` | R-PROMO | the implicit promotion under unary `-` and `~` is spelled out: `~x` becomes `~(int)x` |
 //! | RW-4 `initializers` | R-ZEROINIT, R-UNINIT-AGG, R-STRING (array initializers) | omitted fields and elements become explicit zeros; an uninitialized struct local is zero-initialized (reading it before was undefined); `char s[4] = "abc"` becomes `{ 97, 98, 99, 0 }` |
 //! | RW-5 `void_casts` | R-VOID-CAST | `(void)e;` becomes `e;`, or disappears when `e` has no effects |
+//! | RW-10 `void_ptr_casts` | C++ compatibility | implicit `void *` → `T *` conversions (e.g. `malloc`/`calloc`) become explicit `(T *)e` |
 
 use crate::util::rewrite_stmts;
 use charybdis_ir::*;
@@ -179,6 +180,41 @@ pub fn void_casts(p: &mut Program) {
             _ => vec![s],
         });
     }
+}
+
+/// RW-10: spell out implicit `void *` to typed-pointer conversions (such as
+/// `malloc`/`calloc` returns) so the emitted program is valid C++ as well as
+/// valid C. Null pointer constants `(void *)0` are left alone for `R-NULL`.
+pub fn void_ptr_casts(p: &mut Program) {
+    let lookup = lookup_of(p);
+    let is_void_ptr = |t: &QType| match lookup.resolve(t).ty {
+        Type::Pointer(inner) => lookup.resolve(&inner).ty == Type::Void,
+        _ => false,
+    };
+    let is_typed_ptr = |t: &QType| match lookup.resolve(t).ty {
+        Type::Pointer(inner) => lookup.resolve(&inner).ty != Type::Void,
+        _ => false,
+    };
+    each_expr(p, &mut |e| {
+        let dst_typed = is_typed_ptr(&e.ty);
+        if let ExprKind::Cast {
+            kind: CastKind::PtrBitCast,
+            implicit,
+            expr,
+        } = &mut e.kind
+        {
+            let is_null = matches!(
+                expr.strip_implicit().kind,
+                ExprKind::Cast {
+                    kind: CastKind::NullToPtr,
+                    ..
+                }
+            );
+            if *implicit && !is_null && dst_typed && is_void_ptr(&expr.ty) {
+                *implicit = false;
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -393,5 +429,67 @@ mod tests {
             .push(func(vec![cast(var("x", QType::int())), cast(call)]));
         void_casts(&mut p);
         assert_eq!(body_text(&p), "{\n  g();\n}\n");
+    }
+
+    #[test]
+    fn implicit_void_ptr_casts_become_explicit() {
+        let void_ptr = QType::new(Type::Void).ptr_to();
+        let int_ptr = QType::int().ptr_to();
+        let from_void = Expr::new(
+            ExprKind::Cast {
+                kind: CastKind::PtrBitCast,
+                implicit: true,
+                expr: Box::new(var("vp", void_ptr.clone())),
+            },
+            int_ptr.clone(),
+            l(),
+        );
+        let null_ptr = Expr::new(
+            ExprKind::Cast {
+                kind: CastKind::PtrBitCast,
+                implicit: true,
+                expr: Box::new(Expr::new(
+                    ExprKind::Cast {
+                        kind: CastKind::NullToPtr,
+                        implicit: false,
+                        expr: Box::new(Expr::int(0, QType::int(), l())),
+                    },
+                    void_ptr.clone(),
+                    l(),
+                )),
+            },
+            int_ptr.clone(),
+            l(),
+        );
+        let to_void = Expr::new(
+            ExprKind::Cast {
+                kind: CastKind::PtrBitCast,
+                implicit: true,
+                expr: Box::new(var("ip", int_ptr.clone())),
+            },
+            void_ptr,
+            l(),
+        );
+        let non_ptr = Expr::new(
+            ExprKind::Cast {
+                kind: CastKind::PtrBitCast,
+                implicit: true,
+                expr: Box::new(var("n", QType::int())),
+            },
+            QType::int(),
+            l(),
+        );
+        let mut p = Program::default();
+        p.functions.push(func(vec![
+            Stmt::new(StmtKind::Expr(from_void), l()),
+            Stmt::new(StmtKind::Expr(null_ptr), l()),
+            Stmt::new(StmtKind::Expr(to_void), l()),
+            Stmt::new(StmtKind::Expr(non_ptr), l()),
+        ]));
+        void_ptr_casts(&mut p);
+        assert_eq!(
+            body_text(&p),
+            "{\n  (int *)vp;\n  (void *)0;\n  ip;\n  n;\n}\n"
+        );
     }
 }
