@@ -147,6 +147,7 @@ pub fn regularize(p: &mut Program) -> Report {
     canon::run(p);
     simple::literals(p);
     simple::void_casts(p);
+    simple::void_ptr_casts(p);
     let uses_runtime = io::run(p);
     let state_globals: Vec<String> = state::thread_state(p).into_iter().collect();
     switches::run(p);

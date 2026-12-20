@@ -446,8 +446,22 @@ pub fn program(p: &Program) -> String {
     if !user_fns.is_empty() {
         out.push('\n');
     }
+    let extern_fns: Vec<&Function> = user_fns
+        .iter()
+        .copied()
+        .filter(|f| f.body.is_none() && f.storage != Storage::Static)
+        .collect();
     for f in &user_fns {
-        writeln!(out, "{};", signature(f)).unwrap();
+        if f.body.is_some() || f.storage == Storage::Static {
+            writeln!(out, "{};", signature(f)).unwrap();
+        }
+    }
+    if !extern_fns.is_empty() {
+        out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n");
+        for f in &extern_fns {
+            writeln!(out, "{};", signature(f)).unwrap();
+        }
+        out.push_str("#ifdef __cplusplus\n}\n#endif\n");
     }
     let globals: Vec<&Global> = p.globals.iter().filter(|g| !g.system).collect();
     if !globals.is_empty() {
@@ -661,5 +675,34 @@ mod tests {
         // keyword it would be a C99 inline definition and not link at -O0.
         f.storage = Storage::None;
         assert_eq!(signature(&f), "int f(void)");
+    }
+
+    #[test]
+    fn external_declarations_get_extern_c_guard() {
+        let mut p = Program::default();
+        p.functions.push(Function {
+            name: "helper".into(),
+            ret: QType::int(),
+            params: vec![],
+            variadic: false,
+            body: None,
+            storage: Storage::Static,
+            inline: false,
+            loc: l(),
+            system: false,
+        });
+        p.functions.push(Function {
+            name: "malloc".into(),
+            ret: QType::new(Type::Void).ptr_to(),
+            params: vec![],
+            variadic: false,
+            body: None,
+            storage: Storage::None,
+            inline: false,
+            loc: l(),
+            system: false,
+        });
+        let c = program(&p);
+        assert!(c.contains("static int helper(void);\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nvoid *malloc(void);\n#ifdef __cplusplus\n}\n#endif\n"));
     }
 }
