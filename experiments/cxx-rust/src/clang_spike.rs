@@ -115,46 +115,8 @@ pub fn import_clang_json(json_text: &str, target_file: &str) -> Result<Program, 
     if let Some(inner) = root.get("inner").and_then(Value::as_array) {
         for node in inner {
             imp.update_loc(node);
-            if !imp.in_target_file() {
-                continue;
-            }
-            let kind = node.get("kind").and_then(Value::as_str).unwrap_or("");
-            match kind {
-                "CXXRecordDecl" => {
-                    if node.get("completeDefinition").and_then(Value::as_bool) != Some(true) {
-                        continue;
-                    }
-                    if node.get("tagUsed").and_then(Value::as_str) == Some("class") {
-                        imp.err("E-CLASS", "classes are outside the subset; use struct");
-                        continue;
-                    }
-                    if let Some(s) = imp.import_struct(node) {
-                        imp.structs.insert(s.name.clone(), s.clone());
-                        structs.push(s);
-                    }
-                }
-                "FunctionDecl" => {
-                    if let Some((name, params, ret, has_body)) = imp.import_fn_sig(node) {
-                        imp.fn_sigs
-                            .insert(name, (params.iter().map(|p| p.ty.clone()).collect(), ret));
-                        if has_body {
-                            fn_nodes.push(node);
-                        }
-                    }
-                }
-                "FunctionTemplateDecl" | "ClassTemplateDecl" => {
-                    imp.err("E-TEMPLATE", "templates are outside the vertical slice");
-                }
-                "NamespaceDecl" | "UsingDirectiveDecl" | "UsingDecl" => {
-                    imp.err(
-                        "E-NAMESPACE",
-                        "namespaces/using are outside the vertical slice",
-                    );
-                }
-                "VarDecl" => {
-                    imp.err("E-GLOBAL", "global variables are outside the subset");
-                }
-                _ => {}
+            if imp.in_target_file() {
+                imp.import_top_level(node, &mut structs, &mut fn_nodes);
             }
         }
     }
@@ -189,6 +151,60 @@ struct Importer {
 }
 
 impl Importer {
+    /// One top-level declaration of the target file: structs are imported at
+    /// once, function signatures recorded and bodies queued in `fn_nodes` for
+    /// the second pass, and everything outside the slice reported.
+    fn import_top_level<'v>(
+        &mut self,
+        node: &'v Value,
+        structs: &mut Vec<StructDef>,
+        fn_nodes: &mut Vec<&'v Value>,
+    ) {
+        match node.get("kind").and_then(Value::as_str).unwrap_or("") {
+            "CXXRecordDecl" => {
+                if let Some(s) = self.import_record(node) {
+                    self.structs.insert(s.name.clone(), s.clone());
+                    structs.push(s);
+                }
+            }
+            "FunctionDecl" => {
+                if let Some((name, params, ret, has_body)) = self.import_fn_sig(node) {
+                    self.fn_sigs
+                        .insert(name, (params.iter().map(|p| p.ty.clone()).collect(), ret));
+                    if has_body {
+                        fn_nodes.push(node);
+                    }
+                }
+            }
+            "FunctionTemplateDecl" | "ClassTemplateDecl" => {
+                self.err("E-TEMPLATE", "templates are outside the vertical slice");
+            }
+            "NamespaceDecl" | "UsingDirectiveDecl" | "UsingDecl" => {
+                self.err(
+                    "E-NAMESPACE",
+                    "namespaces/using are outside the vertical slice",
+                );
+            }
+            "VarDecl" => {
+                self.err("E-GLOBAL", "global variables are outside the subset");
+            }
+            _ => {}
+        }
+    }
+
+    /// A complete `struct` definition; forward declarations are skipped and
+    /// `class` is rejected.
+    fn import_record(&mut self, node: &Value) -> Option<StructDef> {
+        if node.get("completeDefinition").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        if node.get("tagUsed").and_then(Value::as_str) == Some("class") {
+            self.err("E-CLASS", "classes are outside the subset; use struct");
+            return None;
+        }
+        self.import_struct(node)
+    }
+
     fn update_loc(&mut self, node: &Value) {
         if let Some(loc) = node
             .get("loc")
@@ -413,39 +429,7 @@ impl Importer {
         self.update_loc(node);
         let kind = node.get("kind").and_then(Value::as_str).unwrap_or("");
         match kind {
-            "DeclStmt" => {
-                let decl = children(node).into_iter().next()?;
-                self.update_loc(decl);
-                if decl.get("kind").and_then(Value::as_str) != Some("VarDecl") {
-                    self.err("E-DECL", "unsupported local declaration");
-                    return None;
-                }
-                let name = decl.get("name").and_then(Value::as_str)?.to_string();
-                let qt = qual_type(decl);
-                if qt.contains("auto") {
-                    self.err("E-AUTO", "`auto` is forbidden; write explicit type");
-                    return None;
-                }
-                let is_const = qt.trim_start().starts_with("const ");
-                let ty = self.parse_qual_type(qt, false)?;
-                if ty.is_ref() {
-                    self.err("E-REF-LOCAL", "reference locals are forbidden");
-                    return None;
-                }
-                let Some(init_node) = children(decl).into_iter().next() else {
-                    self.err("E-UNINIT", "variable must be initialised");
-                    return None;
-                };
-                let raw_init = self.import_expr(init_node, Some(&ty))?;
-                let init = self.coerce_rvalue(raw_init, &ty);
-                self.locals.insert(name.clone(), ty.clone());
-                Some(Stmt::Let {
-                    name,
-                    ty,
-                    is_mut: !is_const,
-                    init,
-                })
-            }
+            "DeclStmt" => self.import_decl_stmt(node),
             "IfStmt" => {
                 let kids = children(node);
                 let cond = self.import_expr(kids.first()?, Some(&Ty::Bool))?;
@@ -466,41 +450,7 @@ impl Importer {
                 let body = self.import_stmts(kids.get(1)?);
                 Some(Stmt::While { cond, body })
             }
-            "ForStmt" => {
-                // clang JSON ForStmt inner has 5 slots (nulls omitted or empty objects):
-                // [init, condVar, cond, inc, body]
-                let arr = node.get("inner").and_then(Value::as_array)?;
-                if arr.len() < 5 {
-                    self.err("E-FOR", "unexpected ForStmt structure");
-                    return None;
-                }
-                let init_stmt = self.import_stmt(&arr[0])?;
-                let (var, ty, start) = match init_stmt {
-                    Stmt::Let { name, ty, init, .. } => (name, ty, init),
-                    _ => {
-                        self.err("E-FOR", "for loop must declare loop variable");
-                        return None;
-                    }
-                };
-                let cond_expr = self.import_expr(&arr[2], Some(&Ty::Bool))?;
-                let end = match cond_expr {
-                    Expr::Binary {
-                        op: BinOp::Lt, rhs, ..
-                    } => *rhs,
-                    _ => {
-                        self.err("E-FOR", "for loop condition must be `var < end`");
-                        return None;
-                    }
-                };
-                let body = self.import_stmts(&arr[4]);
-                Some(Stmt::ForRange {
-                    var,
-                    ty,
-                    start,
-                    end,
-                    body,
-                })
-            }
+            "ForStmt" => self.import_for(node),
             "ReturnStmt" => {
                 let val = match children(node).into_iter().next() {
                     Some(e) => Some(self.import_expr(e, None)?),
@@ -525,55 +475,123 @@ impl Importer {
             }
             "BinaryOperator" if node.get("opcode").and_then(Value::as_str) == Some("=") => {
                 let kids = children(node);
-                let (lhs_raw, lhs_is_ref, target_ty) = self.import_place(kids.first()?)?;
-                let target = if lhs_is_ref {
-                    Expr::Deref(Box::new(lhs_raw))
-                } else {
-                    lhs_raw
-                };
-                let rhs_raw = self.import_expr(kids.get(1)?, target_ty.as_ref())?;
-                let value = match &target_ty {
-                    Some(t) => self.coerce_rvalue(rhs_raw, t),
-                    None => rhs_raw,
-                };
-                Some(Stmt::Assign { target, value })
+                self.import_assign(kids.first()?, kids.get(1)?)
             }
             "CallExpr" => {
                 if let Some(arg) = self.try_import_println(node) {
                     return Some(Stmt::Print(arg));
                 }
-                let e = self.import_expr(node, None)?;
-                Some(Stmt::ExprStmt(e))
+                self.import_expr_stmt(node)
             }
-            "CXXMemberCallExpr" => {
-                let e = self.import_expr(node, None)?;
-                Some(Stmt::ExprStmt(e))
-            }
+            "CXXMemberCallExpr" => self.import_expr_stmt(node),
             "CXXOperatorCallExpr" => {
                 let kids = children(node);
                 let op = kids.first().and_then(|n| decl_ref_name(n)).unwrap_or("");
                 if op == "operator=" {
-                    let (lhs_raw, lhs_is_ref, target_ty) = self.import_place(kids.get(1)?)?;
-                    let target = if lhs_is_ref {
-                        Expr::Deref(Box::new(lhs_raw))
-                    } else {
-                        lhs_raw
-                    };
-                    let rhs_raw = self.import_expr(kids.get(2)?, target_ty.as_ref())?;
-                    let value = match &target_ty {
-                        Some(t) => self.coerce_rvalue(rhs_raw, t),
-                        None => rhs_raw,
-                    };
-                    return Some(Stmt::Assign { target, value });
+                    return self.import_assign(kids.get(1)?, kids.get(2)?);
                 }
-                let e = self.import_expr(node, None)?;
-                Some(Stmt::ExprStmt(e))
+                self.import_expr_stmt(node)
             }
             other => {
                 self.err("E-STMT", format!("unsupported statement `{other}`"));
                 None
             }
         }
+    }
+
+    fn import_expr_stmt(&mut self, node: &Value) -> Option<Stmt> {
+        let e = self.import_expr(node, None)?;
+        Some(Stmt::ExprStmt(e))
+    }
+
+    /// `lhs = rhs`, from a built-in or an overloaded assignment; a reference
+    /// target is assigned through, and a non-`Copy` value is cloned.
+    fn import_assign(&mut self, lhs: &Value, rhs: &Value) -> Option<Stmt> {
+        let (lhs_raw, lhs_is_ref, target_ty) = self.import_place(lhs)?;
+        let target = if lhs_is_ref {
+            Expr::Deref(Box::new(lhs_raw))
+        } else {
+            lhs_raw
+        };
+        let rhs_raw = self.import_expr(rhs, target_ty.as_ref())?;
+        let value = match &target_ty {
+            Some(t) => self.coerce_rvalue(rhs_raw, t),
+            None => rhs_raw,
+        };
+        Some(Stmt::Assign { target, value })
+    }
+
+    /// A local variable declaration with an explicit, non-reference type and
+    /// an initialiser.
+    fn import_decl_stmt(&mut self, node: &Value) -> Option<Stmt> {
+        let decl = children(node).into_iter().next()?;
+        self.update_loc(decl);
+        if decl.get("kind").and_then(Value::as_str) != Some("VarDecl") {
+            self.err("E-DECL", "unsupported local declaration");
+            return None;
+        }
+        let name = decl.get("name").and_then(Value::as_str)?.to_string();
+        let qt = qual_type(decl);
+        if qt.contains("auto") {
+            self.err("E-AUTO", "`auto` is forbidden; write explicit type");
+            return None;
+        }
+        let is_const = qt.trim_start().starts_with("const ");
+        let ty = self.parse_qual_type(qt, false)?;
+        if ty.is_ref() {
+            self.err("E-REF-LOCAL", "reference locals are forbidden");
+            return None;
+        }
+        let Some(init_node) = children(decl).into_iter().next() else {
+            self.err("E-UNINIT", "variable must be initialised");
+            return None;
+        };
+        let raw_init = self.import_expr(init_node, Some(&ty))?;
+        let init = self.coerce_rvalue(raw_init, &ty);
+        self.locals.insert(name.clone(), ty.clone());
+        Some(Stmt::Let {
+            name,
+            ty,
+            is_mut: !is_const,
+            init,
+        })
+    }
+
+    /// `for (T v = start; v < end; ...)`: clang's ForStmt inner has 5 slots
+    /// (nulls omitted or empty objects): `[init, condVar, cond, inc, body]`.
+    fn import_for(&mut self, node: &Value) -> Option<Stmt> {
+        let arr = node.get("inner").and_then(Value::as_array)?;
+        if arr.len() < 5 {
+            self.err("E-FOR", "unexpected ForStmt structure");
+            return None;
+        }
+        let init_stmt = self.import_stmt(&arr[0])?;
+        let Stmt::Let {
+            name: var,
+            ty,
+            init: start,
+            ..
+        } = init_stmt
+        else {
+            self.err("E-FOR", "for loop must declare loop variable");
+            return None;
+        };
+        let cond_expr = self.import_expr(&arr[2], Some(&Ty::Bool))?;
+        let Expr::Binary {
+            op: BinOp::Lt, rhs, ..
+        } = cond_expr
+        else {
+            self.err("E-FOR", "for loop condition must be `var < end`");
+            return None;
+        };
+        let body = self.import_stmts(&arr[4]);
+        Some(Stmt::ForRange {
+            var,
+            ty,
+            start,
+            end: *rhs,
+            body,
+        })
     }
 
     fn try_import_println(&mut self, node: &Value) -> Option<Expr> {
@@ -675,28 +693,7 @@ impl Importer {
                 let inner = children(node).into_iter().next()?;
                 self.import_expr(inner, expected)
             }
-            "ImplicitCastExpr" => {
-                let ck = node.get("castKind").and_then(Value::as_str).unwrap_or("");
-                let inner = children(node).into_iter().next()?;
-                match ck {
-                    "LValueToRValue"
-                    | "NoOp"
-                    | "FunctionToPointerDecay"
-                    | "ConstructorConversion" => self.import_expr(inner, expected),
-                    "IntegralCast" => {
-                        // Allow implicit literal widening to expected integer type.
-                        if is_int_literal(inner) {
-                            let target = expected
-                                .filter(|t| t.is_int())
-                                .cloned()
-                                .or_else(|| int_ty_from_canonical(qual_type(node)));
-                            return self.import_expr(inner, target.as_ref());
-                        }
-                        self.import_expr(inner, expected)
-                    }
-                    _ => self.import_expr(inner, expected),
-                }
-            }
+            "ImplicitCastExpr" => self.import_implicit_cast(node, expected),
             "CXXFunctionalCastExpr" => {
                 let target = self.parse_qual_type(qual_type(node), false)?;
                 let inner = children(node).into_iter().next()?;
@@ -721,11 +718,7 @@ impl Importer {
             "IntegerLiteral" => {
                 let val_str = node.get("value").and_then(Value::as_str)?;
                 let val = val_str.parse::<i64>().ok()?;
-                let ty = expected
-                    .filter(|t| t.is_int())
-                    .cloned()
-                    .or_else(|| int_ty_from_canonical(qual_type(node)))
-                    .unwrap_or(Ty::I32);
+                let ty = expected_int_ty(node, expected).unwrap_or(Ty::I32);
                 Some(Expr::IntLit(val, ty))
             }
             "CXXBoolLiteralExpr" => {
@@ -733,82 +726,15 @@ impl Importer {
                 Some(Expr::BoolLit(v))
             }
             "DeclRefExpr" => {
-                let name = node
-                    .get("referencedDecl")
-                    .and_then(|d| d.get("name"))
-                    .and_then(Value::as_str)?
-                    .to_string();
+                let name = referenced_name(node)?.to_string();
                 if self.locals.get(&name).is_some_and(Ty::is_ref) {
                     Some(Expr::Deref(Box::new(Expr::Var(name))))
                 } else {
                     Some(Expr::Var(name))
                 }
             }
-            "UnaryOperator" => {
-                let opc = node.get("opcode").and_then(Value::as_str).unwrap_or("");
-                let inner = children(node).into_iter().next()?;
-                match opc {
-                    "-" => {
-                        let e = self.import_expr(inner, expected)?;
-                        Some(Expr::Unary {
-                            op: UnOp::Neg,
-                            expr: Box::new(e),
-                        })
-                    }
-                    "!" => {
-                        let e = self.import_expr(inner, Some(&Ty::Bool))?;
-                        Some(Expr::Unary {
-                            op: UnOp::Not,
-                            expr: Box::new(e),
-                        })
-                    }
-                    "&" | "*" => {
-                        self.err(
-                            "E-PTR",
-                            format!("pointer operator `{opc}` is outside the subset"),
-                        );
-                        None
-                    }
-                    other => {
-                        self.err("E-UNOP", format!("unsupported unary operator `{other}`"));
-                        None
-                    }
-                }
-            }
-            "BinaryOperator" => {
-                let opc = node.get("opcode").and_then(Value::as_str).unwrap_or("");
-                let op = match opc {
-                    "+" => BinOp::Add,
-                    "-" => BinOp::Sub,
-                    "*" => BinOp::Mul,
-                    "/" => BinOp::Div,
-                    "%" => BinOp::Rem,
-                    "==" => BinOp::Eq,
-                    "!=" => BinOp::Ne,
-                    "<" => BinOp::Lt,
-                    "<=" => BinOp::Le,
-                    ">" => BinOp::Gt,
-                    ">=" => BinOp::Ge,
-                    "&&" => BinOp::And,
-                    "||" => BinOp::Or,
-                    other => {
-                        self.err("E-BINOP", format!("unsupported binary operator `{other}`"));
-                        return None;
-                    }
-                };
-                let kids = children(node);
-                let op_expected = match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => expected,
-                    _ => None,
-                };
-                let lhs = self.import_expr(kids.first()?, op_expected)?;
-                let rhs = self.import_expr(kids.get(1)?, op_expected)?;
-                Some(Expr::Binary {
-                    op,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                })
-            }
+            "UnaryOperator" => self.import_unary(node, expected),
+            "BinaryOperator" => self.import_binary(node, expected),
             "MemberExpr" => {
                 let field = node.get("name").and_then(Value::as_str)?.to_string();
                 let base_node = children(node).into_iter().next()?;
@@ -818,79 +744,8 @@ impl Importer {
                     field,
                 })
             }
-            "CallExpr" => {
-                let kids = children(node);
-                let callee = unwrap_casts(kids.first()?);
-                let func = callee
-                    .get("referencedDecl")
-                    .and_then(|d| d.get("name"))
-                    .and_then(Value::as_str)?
-                    .to_string();
-                let sig = self.fn_sigs.get(&func).cloned();
-                let mut args = Vec::new();
-                for (i, arg_node) in kids.iter().skip(1).enumerate() {
-                    let param_ty = sig.as_ref().and_then(|(ps, _)| ps.get(i)).cloned();
-                    let expr = match &param_ty {
-                        Some(Ty::Ref { is_mut, .. }) => {
-                            let (place, is_ref, _) = self.import_place(arg_node)?;
-                            if is_ref {
-                                place
-                            } else {
-                                Expr::Borrow {
-                                    expr: Box::new(place),
-                                    is_mut: *is_mut,
-                                }
-                            }
-                        }
-                        Some(et) => {
-                            let raw = self.import_expr(arg_node, Some(et))?;
-                            self.coerce_rvalue(raw, et)
-                        }
-                        None => self.import_expr(arg_node, None)?,
-                    };
-                    args.push(expr);
-                }
-                Some(Expr::Call { func, args })
-            }
-            "CXXMemberCallExpr" => {
-                let kids = children(node);
-                let member = kids.first()?;
-                let mname = member.get("name").and_then(Value::as_str)?;
-                let recv_node = children(member).into_iter().next()?;
-                let (recv, _, recv_ty) = self.import_place(recv_node)?;
-                match mname {
-                    "size" => Some(Expr::MethodCall {
-                        receiver: Box::new(recv),
-                        method: BuiltinMethod::Len,
-                        args: Vec::new(),
-                    }),
-                    "push_back" => {
-                        let elem_ty = recv_ty.and_then(|t| match t {
-                            Ty::Vec(et) => Some(*et),
-                            _ => None,
-                        });
-                        let arg_raw = self.import_expr(kids.get(1)?, elem_ty.as_ref())?;
-                        let arg = match &elem_ty {
-                            Some(et) => self.coerce_rvalue(arg_raw, et),
-                            None => arg_raw,
-                        };
-                        Some(Expr::MethodCall {
-                            receiver: Box::new(recv),
-                            method: BuiltinMethod::Push,
-                            args: vec![arg],
-                        })
-                    }
-                    "pop_back" => Some(Expr::MethodCall {
-                        receiver: Box::new(recv),
-                        method: BuiltinMethod::Pop,
-                        args: Vec::new(),
-                    }),
-                    other => {
-                        self.err("E-METHOD", format!("unsupported method `.{other}()`"));
-                        None
-                    }
-                }
-            }
+            "CallExpr" => self.import_call(node),
+            "CXXMemberCallExpr" => self.import_member_call(node),
             "CXXOperatorCallExpr" => {
                 let kids = children(node);
                 let op = kids.first().and_then(|n| decl_ref_name(n)).unwrap_or("");
@@ -905,69 +760,8 @@ impl Importer {
                 self.err("E-OP", format!("unsupported overloaded operator `{op}`"));
                 None
             }
-            "CXXConstructExpr" | "CXXTemporaryObjectExpr" => {
-                let ty = expected
-                    .cloned()
-                    .or_else(|| self.parse_qual_type(qual_type(node), false))?;
-                if let Ty::Vec(elem_ty) = &ty {
-                    if let Some(elems) = self.extract_vec_elems(node, elem_ty) {
-                        return Some(Expr::VecLit {
-                            elem_ty: (**elem_ty).clone(),
-                            elems,
-                        });
-                    }
-                }
-                let kids = children(node);
-                if kids.len() == 1 {
-                    return self.import_expr(kids[0], Some(&ty));
-                }
-                self.err("E-CTOR", format!("unsupported constructor for `{ty:?}`"));
-                None
-            }
-            "InitListExpr" => {
-                let ty = expected
-                    .cloned()
-                    .or_else(|| self.parse_qual_type(qual_type(node), false))?;
-                match &ty {
-                    Ty::Struct(sname) => {
-                        let sdef = self.structs.get(sname).cloned()?;
-                        let kids = children(node);
-                        let mut fields = Vec::new();
-                        for ((fname, fty), child) in sdef.fields.iter().zip(kids.iter()) {
-                            let val = self.import_expr(child, Some(fty))?;
-                            fields.push((fname.clone(), self.coerce_rvalue(val, fty)));
-                        }
-                        Some(Expr::StructLit {
-                            name: sname.clone(),
-                            fields,
-                        })
-                    }
-                    Ty::Array(elem_ty, _) => {
-                        // libstdc++ wraps std::array's elements in an inner InitListExpr
-                        let elem_nodes = unwrap_array_init(node);
-                        let mut elems = Vec::new();
-                        for en in elem_nodes {
-                            let v = self.import_expr(en, Some(elem_ty))?;
-                            elems.push(self.coerce_rvalue(v, elem_ty));
-                        }
-                        Some(Expr::ArrayLit {
-                            elem_ty: (**elem_ty).clone(),
-                            elems,
-                        })
-                    }
-                    Ty::I32 | Ty::I64 | Ty::U32 | Ty::U64 | Ty::USize => {
-                        let inner = children(node).into_iter().next()?;
-                        self.import_expr(inner, Some(&ty))
-                    }
-                    _ => {
-                        self.err(
-                            "E-INIT",
-                            format!("unsupported initializer list for `{ty:?}`"),
-                        );
-                        None
-                    }
-                }
-            }
+            "CXXConstructExpr" | "CXXTemporaryObjectExpr" => self.import_construct(node, expected),
+            "InitListExpr" => self.import_init_list(node, expected),
             "CXXNewExpr" | "CXXDeleteExpr" | "CXXNullPtrLiteralExpr" => {
                 self.err(
                     "E-PTR",
@@ -982,29 +776,261 @@ impl Importer {
         }
     }
 
-    fn extract_vec_elems(&mut self, node: &Value, elem_ty: &Ty) -> Option<Vec<Expr>> {
+    /// Implicit conversions are transparent, except that an integer literal
+    /// widened by `IntegralCast` takes the target integer type.
+    fn import_implicit_cast(&mut self, node: &Value, expected: Option<&Ty>) -> Option<Expr> {
+        let ck = node.get("castKind").and_then(Value::as_str).unwrap_or("");
+        let inner = children(node).into_iter().next()?;
+        if ck == "IntegralCast" && is_int_literal(inner) {
+            let target = expected_int_ty(node, expected);
+            return self.import_expr(inner, target.as_ref());
+        }
+        self.import_expr(inner, expected)
+    }
+
+    fn import_unary(&mut self, node: &Value, expected: Option<&Ty>) -> Option<Expr> {
+        let opc = node.get("opcode").and_then(Value::as_str).unwrap_or("");
+        let inner = children(node).into_iter().next()?;
+        let (op, inner_expected) = match opc {
+            "-" => (UnOp::Neg, expected),
+            "!" => (UnOp::Not, Some(&Ty::Bool)),
+            "&" | "*" => {
+                self.err(
+                    "E-PTR",
+                    format!("pointer operator `{opc}` is outside the subset"),
+                );
+                return None;
+            }
+            other => {
+                self.err("E-UNOP", format!("unsupported unary operator `{other}`"));
+                return None;
+            }
+        };
+        let e = self.import_expr(inner, inner_expected)?;
+        Some(Expr::Unary {
+            op,
+            expr: Box::new(e),
+        })
+    }
+
+    /// Arithmetic operands inherit the expected type; comparison and logical
+    /// operands are typed bottom-up.
+    fn import_binary(&mut self, node: &Value, expected: Option<&Ty>) -> Option<Expr> {
+        let opc = node.get("opcode").and_then(Value::as_str).unwrap_or("");
+        let Some(op) = binop_from_opcode(opc) else {
+            self.err("E-BINOP", format!("unsupported binary operator `{opc}`"));
+            return None;
+        };
+        let kids = children(node);
+        let op_expected = match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => expected,
+            _ => None,
+        };
+        let lhs = self.import_expr(kids.first()?, op_expected)?;
+        let rhs = self.import_expr(kids.get(1)?, op_expected)?;
+        Some(Expr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        })
+    }
+
+    /// Free-function call; arguments are typed by the callee's signature.
+    fn import_call(&mut self, node: &Value) -> Option<Expr> {
+        let kids = children(node);
+        let func = referenced_name(unwrap_casts(kids.first()?))?.to_string();
+        let sig = self.fn_sigs.get(&func).cloned();
+        let mut args = Vec::new();
+        for (i, arg_node) in kids.iter().skip(1).enumerate() {
+            let param_ty = sig.as_ref().and_then(|(ps, _)| ps.get(i));
+            args.push(self.import_call_arg(arg_node, param_ty)?);
+        }
+        Some(Expr::Call { func, args })
+    }
+
+    /// One call argument: a reference parameter borrows its place (unless the
+    /// place already is a reference); a value parameter takes a coerced rvalue.
+    fn import_call_arg(&mut self, arg_node: &Value, param_ty: Option<&Ty>) -> Option<Expr> {
+        match param_ty {
+            Some(Ty::Ref { is_mut, .. }) => {
+                let (place, is_ref, _) = self.import_place(arg_node)?;
+                if is_ref {
+                    Some(place)
+                } else {
+                    Some(Expr::Borrow {
+                        expr: Box::new(place),
+                        is_mut: *is_mut,
+                    })
+                }
+            }
+            Some(et) => {
+                let raw = self.import_expr(arg_node, Some(et))?;
+                Some(self.coerce_rvalue(raw, et))
+            }
+            None => self.import_expr(arg_node, None),
+        }
+    }
+
+    /// `.size()`, `.push_back(x)` and `.pop_back()` on a container.
+    fn import_member_call(&mut self, node: &Value) -> Option<Expr> {
+        let kids = children(node);
+        let member = kids.first()?;
+        let mname = member.get("name").and_then(Value::as_str)?;
+        let recv_node = children(member).into_iter().next()?;
+        let (recv, _, recv_ty) = self.import_place(recv_node)?;
+        let (method, args) = match mname {
+            "size" => (BuiltinMethod::Len, Vec::new()),
+            "push_back" => {
+                let elem_ty = recv_ty.and_then(|t| match t {
+                    Ty::Vec(et) => Some(*et),
+                    _ => None,
+                });
+                let arg_raw = self.import_expr(kids.get(1)?, elem_ty.as_ref())?;
+                let arg = match &elem_ty {
+                    Some(et) => self.coerce_rvalue(arg_raw, et),
+                    None => arg_raw,
+                };
+                (BuiltinMethod::Push, vec![arg])
+            }
+            "pop_back" => (BuiltinMethod::Pop, Vec::new()),
+            other => {
+                self.err("E-METHOD", format!("unsupported method `.{other}()`"));
+                return None;
+            }
+        };
+        Some(Expr::MethodCall {
+            receiver: Box::new(recv),
+            method,
+            args,
+        })
+    }
+
+    /// The expected type, or else the node's own type.
+    fn expected_or_own(&mut self, node: &Value, expected: Option<&Ty>) -> Option<Ty> {
+        expected
+            .cloned()
+            .or_else(|| self.parse_qual_type(qual_type(node), false))
+    }
+
+    /// Constructor call: a vector from an initializer list, or a
+    /// single-argument conversion.
+    fn import_construct(&mut self, node: &Value, expected: Option<&Ty>) -> Option<Expr> {
+        let ty = self.expected_or_own(node, expected)?;
+        if let Ty::Vec(elem_ty) = &ty {
+            if let Some(elems) = self.extract_vec_elems(node, elem_ty) {
+                return Some(Expr::VecLit {
+                    elem_ty: (**elem_ty).clone(),
+                    elems,
+                });
+            }
+        }
+        let kids = children(node);
+        if kids.len() == 1 {
+            return self.import_expr(kids[0], Some(&ty));
+        }
+        self.err("E-CTOR", format!("unsupported constructor for `{ty:?}`"));
+        None
+    }
+
+    /// Imports each of `nodes` as a coerced rvalue of type `elem_ty`.
+    fn import_elems(&mut self, nodes: Vec<&Value>, elem_ty: &Ty) -> Option<Vec<Expr>> {
         let mut elems = Vec::new();
+        for en in nodes {
+            let v = self.import_expr(en, Some(elem_ty))?;
+            elems.push(self.coerce_rvalue(v, elem_ty));
+        }
+        Some(elems)
+    }
+
+    /// Brace initialisation of a struct, a `std::array` or an integer.
+    fn import_init_list(&mut self, node: &Value, expected: Option<&Ty>) -> Option<Expr> {
+        let ty = self.expected_or_own(node, expected)?;
+        match &ty {
+            Ty::Struct(sname) => {
+                let sdef = self.structs.get(sname).cloned()?;
+                let kids = children(node);
+                let mut fields = Vec::new();
+                for ((fname, fty), child) in sdef.fields.iter().zip(kids.iter()) {
+                    let val = self.import_expr(child, Some(fty))?;
+                    fields.push((fname.clone(), self.coerce_rvalue(val, fty)));
+                }
+                Some(Expr::StructLit {
+                    name: sname.clone(),
+                    fields,
+                })
+            }
+            Ty::Array(elem_ty, _) => {
+                // libstdc++ wraps std::array's elements in an inner InitListExpr
+                let elems = self.import_elems(unwrap_array_init(node), elem_ty)?;
+                Some(Expr::ArrayLit {
+                    elem_ty: (**elem_ty).clone(),
+                    elems,
+                })
+            }
+            Ty::I32 | Ty::I64 | Ty::U32 | Ty::U64 | Ty::USize => {
+                let inner = children(node).into_iter().next()?;
+                self.import_expr(inner, Some(&ty))
+            }
+            _ => {
+                self.err(
+                    "E-INIT",
+                    format!("unsupported initializer list for `{ty:?}`"),
+                );
+                None
+            }
+        }
+    }
+
+    fn extract_vec_elems(&mut self, node: &Value, elem_ty: &Ty) -> Option<Vec<Expr>> {
         for c in children(node) {
             let k = c.get("kind").and_then(Value::as_str).unwrap_or("");
             if k == "CXXStdInitializerListExpr" {
                 if let Some(init) = find_first_kind(c, "InitListExpr") {
-                    for en in children(init) {
-                        let v = self.import_expr(en, Some(elem_ty))?;
-                        elems.push(self.coerce_rvalue(v, elem_ty));
-                    }
-                    return Some(elems);
+                    return self.import_elems(children(init), elem_ty);
                 }
-            }
-            if k == "CXXDefaultArgExpr" {
-                continue;
             }
             if k == "ImplicitCastExpr" || k == "DeclRefExpr" {
                 // Copy of an existing vector; handled by caller if single arg
                 return None;
             }
         }
-        Some(elems)
+        Some(Vec::new())
     }
+}
+
+/// Integer type for a literal: the expected type when it is an integer type,
+/// else the type clang gave `node`.
+fn expected_int_ty(node: &Value, expected: Option<&Ty>) -> Option<Ty> {
+    expected
+        .filter(|t| t.is_int())
+        .cloned()
+        .or_else(|| int_ty_from_canonical(qual_type(node)))
+}
+
+/// Name of the declaration a `DeclRefExpr` refers to.
+fn referenced_name(node: &Value) -> Option<&str> {
+    node.get("referencedDecl")
+        .and_then(|d| d.get("name"))
+        .and_then(Value::as_str)
+}
+
+fn binop_from_opcode(opc: &str) -> Option<BinOp> {
+    Some(match opc {
+        "+" => BinOp::Add,
+        "-" => BinOp::Sub,
+        "*" => BinOp::Mul,
+        "/" => BinOp::Div,
+        "%" => BinOp::Rem,
+        "==" => BinOp::Eq,
+        "!=" => BinOp::Ne,
+        "<" => BinOp::Lt,
+        "<=" => BinOp::Le,
+        ">" => BinOp::Gt,
+        ">=" => BinOp::Ge,
+        "&&" => BinOp::And,
+        "||" => BinOp::Or,
+        _ => return None,
+    })
 }
 
 fn children(node: &Value) -> Vec<&Value> {

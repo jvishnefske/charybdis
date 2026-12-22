@@ -9,8 +9,9 @@ cd "$(dirname "$0")/.." || exit 1
 # Prints the comma-separated entries of property $1, one per line, joining
 # the backslash-continued lines of the properties file.
 entries() {
+  local prop=$1
   sed -e ':a' -e '/\\$/N; s/\\\n//; ta' .sonarcloud.properties |
-    sed -n "s/^$1=//p" | tr ',' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' |
+    sed -n "s/^${prop}=//p" | tr ',' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' |
     sed '/^$/d'
 }
 

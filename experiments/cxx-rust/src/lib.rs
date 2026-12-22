@@ -3,6 +3,7 @@
 
 pub mod clang_spike;
 pub mod cxx_printer;
+mod printer;
 pub mod q1_probe;
 pub mod rd_parser;
 pub mod runner;

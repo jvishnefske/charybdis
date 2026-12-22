@@ -1,6 +1,7 @@
 //! Canonical C++17 printer for [`crate::slice_ir::Program`].
 
-use crate::slice_ir::{BinOp, BuiltinMethod, Expr, FuncDef, Program, Stmt, StructDef, Ty, UnOp};
+use crate::printer::{self, Dialect, PrimNames};
+use crate::slice_ir::{BuiltinMethod, FuncDef, Program, StructDef, Ty};
 use std::fmt::Write;
 
 /// Prints `prog` in canonical C++17 vertical-slice form.
@@ -32,25 +33,117 @@ pub fn print_cxx(prog: &Program) -> String {
     out
 }
 
+/// Prints `ty` as a C++17 type.
 pub fn print_ty(ty: &Ty) -> String {
-    match ty {
-        Ty::I32 => "std::int32_t".into(),
-        Ty::I64 => "std::int64_t".into(),
-        Ty::U32 => "std::uint32_t".into(),
-        Ty::U64 => "std::uint64_t".into(),
-        Ty::USize => "std::size_t".into(),
-        Ty::Bool => "bool".into(),
-        Ty::Void => "void".into(),
-        Ty::Struct(name) => name.clone(),
-        Ty::Array(elem, n) => format!("std::array<{}, {n}>", print_ty(elem)),
-        Ty::Vec(elem) => format!("std::vector<{}>", print_ty(elem)),
-        Ty::Ref { inner, is_mut } => {
-            if *is_mut {
-                format!("{}&", print_ty(inner))
-            } else {
-                format!("const {}&", print_ty(inner))
-            }
+    printer::ty::<Cxx>(ty)
+}
+
+/// C++17 spelling of the slice, for the shared [`printer`].
+struct Cxx;
+
+impl Dialect for Cxx {
+    const INDENT: &str = "  ";
+    const PRIMS: PrimNames = PrimNames {
+        i32: "std::int32_t",
+        i64: "std::int64_t",
+        u32: "std::uint32_t",
+        u64: "std::uint64_t",
+        usize: "std::size_t",
+        bool: "bool",
+        void: "void",
+    };
+
+    fn array_ty(elem: &str, len: usize) -> String {
+        format!("std::array<{elem}, {len}>")
+    }
+
+    fn vec_ty(elem: &str) -> String {
+        format!("std::vector<{elem}>")
+    }
+
+    fn ref_ty(inner: &str, is_mut: bool) -> String {
+        if is_mut {
+            format!("{inner}&")
+        } else {
+            format!("const {inner}&")
         }
+    }
+
+    fn let_stmt(name: &str, ty: &Ty, is_mut: bool, init: &str) -> String {
+        let qual = if is_mut { "" } else { "const " };
+        format!("{qual}{} {name} = {init};", print_ty(ty))
+    }
+
+    fn cond_head(keyword: &str, cond: &str) -> String {
+        format!("{keyword} ({cond}) {{")
+    }
+
+    fn for_head(var: &str, ty: &Ty, start: &str, end: &str) -> String {
+        format!(
+            "for ({} {var} = {start}; {var} < {end}; ++{var}) {{",
+            print_ty(ty)
+        )
+    }
+
+    fn print_stmt(arg: &str) -> String {
+        format!("slice_rt::println({arg});")
+    }
+
+    /// Integer literals are wrapped in their fixed-width type so overload
+    /// resolution and arithmetic match the Rust image exactly.
+    fn int_lit(value: i64, ty: &Ty) -> String {
+        let suffix = match ty {
+            Ty::I32 => "",
+            Ty::I64 => "LL",
+            Ty::U32 => "U",
+            Ty::U64 | Ty::USize => "ULL",
+            _ => return value.to_string(),
+        };
+        format!("{}{{{value}{suffix}}}", print_ty(ty))
+    }
+
+    // C++ references auto-dereference and auto-borrow; copies are implicit.
+    fn deref(inner: String) -> String {
+        inner
+    }
+
+    fn borrow(inner: String, _is_mut: bool) -> String {
+        inner
+    }
+
+    fn clone_of(inner: String) -> String {
+        inner
+    }
+
+    fn cast(value: String, ty: String) -> String {
+        format!("static_cast<{ty}>({value})")
+    }
+
+    fn method_call(receiver: String, method: BuiltinMethod, args: &[String]) -> String {
+        let name = match method {
+            BuiltinMethod::Len => "size",
+            BuiltinMethod::Push => "push_back",
+            BuiltinMethod::Pop => "pop_back",
+        };
+        format!("{receiver}.{name}({})", args.join(", "))
+    }
+
+    fn struct_lit(name: &str, fields: &[(String, String)]) -> String {
+        let rendered: Vec<String> = fields.iter().map(|(f, v)| format!(".{f} = {v}")).collect();
+        format!("{name}{{{}}}", rendered.join(", "))
+    }
+
+    fn array_lit(elem_ty: &Ty, elems: &[String]) -> String {
+        format!(
+            "std::array<{}, {}>{{{}}}",
+            print_ty(elem_ty),
+            elems.len(),
+            elems.join(", ")
+        )
+    }
+
+    fn vec_lit(elem_ty: &Ty, elems: &[String]) -> String {
+        format!("std::vector<{}>{{{}}}", print_ty(elem_ty), elems.join(", "))
     }
 }
 
@@ -80,189 +173,6 @@ fn print_sig(out: &mut String, f: &FuncDef) {
 fn print_func(out: &mut String, f: &FuncDef) {
     print_sig(out, f);
     out.push_str(" {\n");
-    for s in &f.body {
-        print_stmt(out, s, 1);
-    }
+    printer::body::<Cxx>(out, &f.body);
     out.push_str("}\n");
-}
-
-fn indent(out: &mut String, level: usize) {
-    for _ in 0..level {
-        out.push_str("  ");
-    }
-}
-
-fn print_stmt(out: &mut String, stmt: &Stmt, level: usize) {
-    indent(out, level);
-    match stmt {
-        Stmt::Let {
-            name,
-            ty,
-            is_mut,
-            init,
-        } => {
-            let qual = if *is_mut { "" } else { "const " };
-            let _ = writeln!(out, "{qual}{} {name} = {};", print_ty(ty), print_expr(init));
-        }
-        Stmt::Assign { target, value } => {
-            let _ = writeln!(out, "{} = {};", print_expr(target), print_expr(value));
-        }
-        Stmt::If {
-            cond,
-            then_body,
-            else_body,
-        } => {
-            let _ = writeln!(out, "if ({}) {{", print_expr(cond));
-            for s in then_body {
-                print_stmt(out, s, level + 1);
-            }
-            indent(out, level);
-            if else_body.is_empty() {
-                out.push_str("}\n");
-            } else {
-                out.push_str("} else {\n");
-                for s in else_body {
-                    print_stmt(out, s, level + 1);
-                }
-                indent(out, level);
-                out.push_str("}\n");
-            }
-        }
-        Stmt::While { cond, body } => {
-            let _ = writeln!(out, "while ({}) {{", print_expr(cond));
-            for s in body {
-                print_stmt(out, s, level + 1);
-            }
-            indent(out, level);
-            out.push_str("}\n");
-        }
-        Stmt::ForRange {
-            var,
-            ty,
-            start,
-            end,
-            body,
-        } => {
-            let _ = writeln!(
-                out,
-                "for ({} {var} = {}; {var} < {}; ++{var}) {{",
-                print_ty(ty),
-                print_expr(start),
-                print_expr(end)
-            );
-            for s in body {
-                print_stmt(out, s, level + 1);
-            }
-            indent(out, level);
-            out.push_str("}\n");
-        }
-        Stmt::Print(e) => {
-            let _ = writeln!(out, "slice_rt::println({});", print_expr(e));
-        }
-        Stmt::Return(Some(e)) => {
-            let _ = writeln!(out, "return {};", print_expr(e));
-        }
-        Stmt::Return(None) => {
-            out.push_str("return;\n");
-        }
-        Stmt::ExprStmt(e) => {
-            let _ = writeln!(out, "{};", print_expr(e));
-        }
-    }
-}
-
-fn print_binop(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Rem => "%",
-        BinOp::Eq => "==",
-        BinOp::Ne => "!=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::And => "&&",
-        BinOp::Or => "||",
-    }
-}
-
-fn print_expr(expr: &Expr) -> String {
-    match expr {
-        Expr::IntLit(v, ty) => match ty {
-            Ty::I32 => format!("std::int32_t{{{v}}}"),
-            Ty::I64 => format!("std::int64_t{{{v}LL}}"),
-            Ty::U32 => format!("std::uint32_t{{{v}U}}"),
-            Ty::U64 => format!("std::uint64_t{{{v}ULL}}"),
-            Ty::USize => format!("std::size_t{{{v}ULL}}"),
-            _ => format!("{v}"),
-        },
-        Expr::BoolLit(b) => if *b { "true" } else { "false" }.into(),
-        Expr::Var(name) => name.clone(),
-        // C++ references auto-dereference and auto-borrow; copies are implicit.
-        Expr::Deref(inner) | Expr::Borrow { expr: inner, .. } | Expr::Clone(inner) => {
-            print_expr(inner)
-        }
-        Expr::Binary { op, lhs, rhs } => {
-            format!(
-                "({} {} {})",
-                print_expr(lhs),
-                print_binop(*op),
-                print_expr(rhs)
-            )
-        }
-        Expr::Unary { op, expr } => {
-            let sym = match op {
-                UnOp::Neg => "-",
-                UnOp::Not => "!",
-            };
-            format!("({sym}{})", print_expr(expr))
-        }
-        Expr::Cast { expr, ty } => format!("static_cast<{}>({})", print_ty(ty), print_expr(expr)),
-        Expr::Field { base, field } => format!("{}.{field}", print_expr(base)),
-        Expr::Index { base, index } => format!("{}[{}]", print_expr(base), print_expr(index)),
-        Expr::Call { func, args } => {
-            let rendered: Vec<String> = args.iter().map(print_expr).collect();
-            format!("{func}({})", rendered.join(", "))
-        }
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-        } => {
-            let m = match method {
-                BuiltinMethod::Len => "size",
-                BuiltinMethod::Push => "push_back",
-                BuiltinMethod::Pop => "pop_back",
-            };
-            let rendered: Vec<String> = args.iter().map(print_expr).collect();
-            format!("{}.{m}({})", print_expr(receiver), rendered.join(", "))
-        }
-        Expr::StructLit { name, fields } => {
-            let rendered: Vec<String> = fields
-                .iter()
-                .map(|(f, e)| format!(".{f} = {}", print_expr(e)))
-                .collect();
-            format!("{name}{{{}}}", rendered.join(", "))
-        }
-        Expr::ArrayLit { elem_ty, elems } => {
-            let rendered: Vec<String> = elems.iter().map(print_expr).collect();
-            format!(
-                "std::array<{}, {}>{{{}}}",
-                print_ty(elem_ty),
-                elems.len(),
-                rendered.join(", ")
-            )
-        }
-        Expr::VecLit { elem_ty, elems } => {
-            let rendered: Vec<String> = elems.iter().map(print_expr).collect();
-            format!(
-                "std::vector<{}>{{{}}}",
-                print_ty(elem_ty),
-                rendered.join(", ")
-            )
-        }
-    }
 }

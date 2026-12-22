@@ -152,7 +152,7 @@ private:
     }
     const Expr *Written = Sub->IgnoreImpCasts();
     if (isa<BinaryOperator, ConditionalOperator, BinaryConditionalOperator>(Written)) {
-      *Inner = "(" + *Inner + ")";
+      Inner = "(" + *Inner + ")";
     }
     const char *Zero = I->getCastKind() == CK_PointerToBoolean ? " != nullptr" : " != 0";
     std::string Out = *Inner + Zero;

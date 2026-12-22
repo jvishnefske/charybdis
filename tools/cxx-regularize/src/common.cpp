@@ -911,7 +911,9 @@ std::optional<llvm::APSInt> literalValue(const Expr *E, const ASTContext &Ctx) {
       // Negation of an unsigned literal wraps in its type: not a literal.
       return std::nullopt;
     }
-    return llvm::APSInt(-wide(llvm::APSInt(Sub->getValue(), true)), false);
+    llvm::APSInt Neg = -wide(llvm::APSInt(Sub->getValue(), true));
+    Neg.setIsUnsigned(false);
+    return Neg;
   }
   return std::nullopt;
 }

@@ -50,6 +50,14 @@ fn prop_l1() {
     );
 }
 
+/// Takes the next seed for a worker thread, or `None` once all `n` seeds are
+/// claimed or enough failures have been collected to report.
+fn claim_seed(next: &AtomicU64, n: u64, failures: &Mutex<Vec<String>>) -> Option<u64> {
+    let seed = next.fetch_add(1, Ordering::Relaxed);
+    let reported_enough = failures.lock().map_or(true, |f| f.len() >= MAX_REPORTED);
+    (seed < n && !reported_enough).then_some(seed)
+}
+
 #[test]
 #[ignore = "L2 needs clang++ and rustc and builds two programs per case; run by scripts/cxx-ledger.sh"]
 fn prop_l2() {
@@ -61,26 +69,24 @@ fn prop_l2() {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     std::thread::scope(|s| {
         for _ in 0..threads {
-            s.spawn(|| loop {
-                let seed = next.fetch_add(1, Ordering::Relaxed);
-                if seed >= n || failures.lock().map_or(true, |f| f.len() >= MAX_REPORTED) {
-                    break;
-                }
-                let dir = root.join(format!("seed{seed}"));
-                let _ = std::fs::remove_dir_all(&dir);
-                match gen::law_l2(seed, &dir) {
-                    Ok(o) => {
-                        let mut e = ended.lock().unwrap();
-                        if o.aborted() {
-                            e.1 += 1;
-                        } else {
-                            e.0 += 1;
+            s.spawn(|| {
+                std::iter::from_fn(|| claim_seed(&next, n, &failures)).for_each(|seed| {
+                    let dir = root.join(format!("seed{seed}"));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    match gen::law_l2(seed, &dir) {
+                        Ok(o) => {
+                            let mut e = ended.lock().unwrap();
+                            if o.aborted() {
+                                e.1 += 1;
+                            } else {
+                                e.0 += 1;
+                            }
+                            // Passing cases leave nothing behind.
+                            let _ = std::fs::remove_dir_all(&dir);
                         }
-                        // Passing cases leave nothing behind.
-                        let _ = std::fs::remove_dir_all(&dir);
+                        Err(e) => failures.lock().unwrap().push(e),
                     }
-                    Err(e) => failures.lock().unwrap().push(e),
-                }
+                });
             });
         }
     });

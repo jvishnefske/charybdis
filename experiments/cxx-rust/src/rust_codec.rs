@@ -1,6 +1,7 @@
 //! Q3 Rust codec: prints [`crate::slice_ir::Program`] as safe Rust and parses
 //! safe Rust back to [`crate::slice_ir::Program`] using `syn`.
 
+use crate::printer::{self, Dialect, PrimNames};
 use crate::slice_ir::{
     BinOp, BuiltinMethod, Diag, Expr, FuncDef, Param, Program, Stmt, StructDef, Ty, UnOp,
 };
@@ -35,24 +36,108 @@ pub fn print_rust(prog: &Program) -> String {
     out
 }
 
+/// Prints `ty` as a Rust type.
 pub fn print_ty(ty: &Ty) -> String {
-    match ty {
-        Ty::I32 => "i32".into(),
-        Ty::I64 => "i64".into(),
-        Ty::U32 => "u32".into(),
-        Ty::U64 => "u64".into(),
-        Ty::USize => "usize".into(),
-        Ty::Bool => "bool".into(),
-        Ty::Void => "()".into(),
-        Ty::Struct(name) => name.clone(),
-        Ty::Array(elem, n) => format!("[{}; {n}]", print_ty(elem)),
-        Ty::Vec(elem) => format!("Vec<{}>", print_ty(elem)),
-        Ty::Ref { inner, is_mut } => {
-            if *is_mut {
-                format!("&mut {}", print_ty(inner))
-            } else {
-                format!("&{}", print_ty(inner))
-            }
+    printer::ty::<Rust>(ty)
+}
+
+/// Safe-Rust spelling of the slice, for the shared [`printer`].
+struct Rust;
+
+impl Dialect for Rust {
+    const INDENT: &str = "    ";
+    const PRIMS: PrimNames = PrimNames {
+        i32: "i32",
+        i64: "i64",
+        u32: "u32",
+        u64: "u64",
+        usize: "usize",
+        bool: "bool",
+        void: "()",
+    };
+
+    fn array_ty(elem: &str, len: usize) -> String {
+        format!("[{elem}; {len}]")
+    }
+
+    fn vec_ty(elem: &str) -> String {
+        format!("Vec<{elem}>")
+    }
+
+    fn ref_ty(inner: &str, is_mut: bool) -> String {
+        Self::borrow(inner.to_string(), is_mut)
+    }
+
+    fn let_stmt(name: &str, ty: &Ty, is_mut: bool, init: &str) -> String {
+        let mut_kw = if is_mut { "mut " } else { "" };
+        format!("let {mut_kw}{name}: {} = {init};", print_ty(ty))
+    }
+
+    fn cond_head(keyword: &str, cond: &str) -> String {
+        format!("{keyword} {cond} {{")
+    }
+
+    /// The loop variable's type is carried by the bounds' literal suffixes.
+    fn for_head(var: &str, _ty: &Ty, start: &str, end: &str) -> String {
+        format!("for {var} in {start}..{end} {{")
+    }
+
+    fn print_stmt(arg: &str) -> String {
+        format!("println!(\"{{}}\", {arg});")
+    }
+
+    /// Integer literals carry their type as a suffix.
+    fn int_lit(value: i64, ty: &Ty) -> String {
+        if ty.is_int() {
+            format!("{value}{}", print_ty(ty))
+        } else {
+            value.to_string()
+        }
+    }
+
+    fn deref(inner: String) -> String {
+        format!("(*{inner})")
+    }
+
+    fn borrow(inner: String, is_mut: bool) -> String {
+        if is_mut {
+            format!("&mut {inner}")
+        } else {
+            format!("&{inner}")
+        }
+    }
+
+    fn clone_of(inner: String) -> String {
+        format!("{inner}.clone()")
+    }
+
+    fn cast(value: String, ty: String) -> String {
+        format!("({value} as {ty})")
+    }
+
+    fn method_call(receiver: String, method: BuiltinMethod, args: &[String]) -> String {
+        match method {
+            BuiltinMethod::Len => format!("{receiver}.len()"),
+            BuiltinMethod::Push => format!("{receiver}.push({})", args.join(", ")),
+            BuiltinMethod::Pop => format!("{receiver}.pop()"),
+        }
+    }
+
+    fn struct_lit(name: &str, fields: &[(String, String)]) -> String {
+        let rendered: Vec<String> = fields.iter().map(|(f, v)| format!("{f}: {v}")).collect();
+        format!("{name} {{ {} }}", rendered.join(", "))
+    }
+
+    /// The element type is inferred from the elements' literal suffixes.
+    fn array_lit(_elem_ty: &Ty, elems: &[String]) -> String {
+        format!("[{}]", elems.join(", "))
+    }
+
+    fn vec_lit(elem_ty: &Ty, elems: &[String]) -> String {
+        if elems.is_empty() {
+            format!("Vec::<{}>::new()", print_ty(elem_ty))
+        } else {
+            format!("vec![{}]", elems.join(", "))
         }
     }
 }
@@ -76,197 +161,8 @@ fn print_func(out: &mut String, f: &FuncDef) {
         let _ = write!(out, " -> {}", print_ty(&f.ret));
     }
     out.push_str(" {\n");
-    for s in &f.body {
-        print_stmt(out, s, 1);
-    }
+    printer::body::<Rust>(out, &f.body);
     out.push_str("}\n");
-}
-
-fn indent(out: &mut String, level: usize) {
-    for _ in 0..level {
-        out.push_str("    ");
-    }
-}
-
-fn print_stmt(out: &mut String, stmt: &Stmt, level: usize) {
-    indent(out, level);
-    match stmt {
-        Stmt::Let {
-            name,
-            ty,
-            is_mut,
-            init,
-        } => {
-            let mut_kw = if *is_mut { "mut " } else { "" };
-            let _ = writeln!(
-                out,
-                "let {mut_kw}{name}: {} = {};",
-                print_ty(ty),
-                print_expr(init)
-            );
-        }
-        Stmt::Assign { target, value } => {
-            let _ = writeln!(out, "{} = {};", print_expr(target), print_expr(value));
-        }
-        Stmt::If {
-            cond,
-            then_body,
-            else_body,
-        } => {
-            let _ = writeln!(out, "if {} {{", print_expr(cond));
-            for s in then_body {
-                print_stmt(out, s, level + 1);
-            }
-            indent(out, level);
-            if else_body.is_empty() {
-                out.push_str("}\n");
-            } else {
-                out.push_str("} else {\n");
-                for s in else_body {
-                    print_stmt(out, s, level + 1);
-                }
-                indent(out, level);
-                out.push_str("}\n");
-            }
-        }
-        Stmt::While { cond, body } => {
-            let _ = writeln!(out, "while {} {{", print_expr(cond));
-            for s in body {
-                print_stmt(out, s, level + 1);
-            }
-            indent(out, level);
-            out.push_str("}\n");
-        }
-        Stmt::ForRange {
-            var,
-            start,
-            end,
-            body,
-            ..
-        } => {
-            let _ = writeln!(
-                out,
-                "for {var} in {}..{} {{",
-                print_expr(start),
-                print_expr(end)
-            );
-            for s in body {
-                print_stmt(out, s, level + 1);
-            }
-            indent(out, level);
-            out.push_str("}\n");
-        }
-        Stmt::Print(e) => {
-            let _ = writeln!(out, "println!(\"{{}}\", {});", print_expr(e));
-        }
-        Stmt::Return(Some(e)) => {
-            let _ = writeln!(out, "return {};", print_expr(e));
-        }
-        Stmt::Return(None) => {
-            out.push_str("return;\n");
-        }
-        Stmt::ExprStmt(e) => {
-            let _ = writeln!(out, "{};", print_expr(e));
-        }
-    }
-}
-
-fn print_binop(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Rem => "%",
-        BinOp::Eq => "==",
-        BinOp::Ne => "!=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::And => "&&",
-        BinOp::Or => "||",
-    }
-}
-
-fn print_expr(expr: &Expr) -> String {
-    match expr {
-        Expr::IntLit(v, ty) => {
-            let suf = match ty {
-                Ty::I32 => "i32",
-                Ty::I64 => "i64",
-                Ty::U32 => "u32",
-                Ty::U64 => "u64",
-                Ty::USize => "usize",
-                _ => "",
-            };
-            format!("{v}{suf}")
-        }
-        Expr::BoolLit(b) => if *b { "true" } else { "false" }.into(),
-        Expr::Var(name) => name.clone(),
-        Expr::Deref(inner) => format!("(*{})", print_expr(inner)),
-        Expr::Borrow { expr, is_mut } => {
-            if *is_mut {
-                format!("&mut {}", print_expr(expr))
-            } else {
-                format!("&{}", print_expr(expr))
-            }
-        }
-        Expr::Clone(inner) => format!("{}.clone()", print_expr(inner)),
-        Expr::Binary { op, lhs, rhs } => {
-            format!(
-                "({} {} {})",
-                print_expr(lhs),
-                print_binop(*op),
-                print_expr(rhs)
-            )
-        }
-        Expr::Unary { op, expr } => {
-            let sym = match op {
-                UnOp::Neg => "-",
-                UnOp::Not => "!",
-            };
-            format!("({sym}{})", print_expr(expr))
-        }
-        Expr::Cast { expr, ty } => format!("({} as {})", print_expr(expr), print_ty(ty)),
-        Expr::Field { base, field } => format!("{}.{field}", print_expr(base)),
-        Expr::Index { base, index } => format!("{}[{}]", print_expr(base), print_expr(index)),
-        Expr::Call { func, args } => {
-            let rendered: Vec<String> = args.iter().map(print_expr).collect();
-            format!("{func}({})", rendered.join(", "))
-        }
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-        } => match method {
-            BuiltinMethod::Len => format!("{}.len()", print_expr(receiver)),
-            BuiltinMethod::Push => {
-                let rendered: Vec<String> = args.iter().map(print_expr).collect();
-                format!("{}.push({})", print_expr(receiver), rendered.join(", "))
-            }
-            BuiltinMethod::Pop => format!("{}.pop()", print_expr(receiver)),
-        },
-        Expr::StructLit { name, fields } => {
-            let rendered: Vec<String> = fields
-                .iter()
-                .map(|(f, e)| format!("{f}: {}", print_expr(e)))
-                .collect();
-            format!("{name} {{ {} }}", rendered.join(", "))
-        }
-        Expr::ArrayLit { elems, .. } => {
-            let rendered: Vec<String> = elems.iter().map(print_expr).collect();
-            format!("[{}]", rendered.join(", "))
-        }
-        Expr::VecLit { elem_ty, elems } => {
-            if elems.is_empty() {
-                format!("Vec::<{}>::new()", print_ty(elem_ty))
-            } else {
-                let rendered: Vec<String> = elems.iter().map(print_expr).collect();
-                format!("vec![{}]", rendered.join(", "))
-            }
-        }
-    }
 }
 
 /// Parses safe Rust in the vertical-slice image back to [`Program`] using `syn`.
@@ -638,41 +534,8 @@ impl<'a> RustParser<'a> {
     fn parse_expr(&mut self, expr: &syn::Expr, expected: Option<&Ty>) -> Option<Expr> {
         match expr {
             syn::Expr::Paren(p) => self.parse_expr(&p.expr, expected),
-            syn::Expr::Lit(el) => match &el.lit {
-                syn::Lit::Int(li) => {
-                    let ty = match li.suffix() {
-                        "i32" => Ty::I32,
-                        "i64" => Ty::I64,
-                        "u32" => Ty::U32,
-                        "u64" => Ty::U64,
-                        "usize" => Ty::USize,
-                        "" => expected.cloned().unwrap_or(Ty::I32),
-                        other => {
-                            self.err(
-                                li.span(),
-                                "E-RS-LIT",
-                                format!("unsupported integer suffix `{other}`"),
-                            );
-                            return None;
-                        }
-                    };
-                    let val = li.base10_parse::<i64>().ok()?;
-                    Some(Expr::IntLit(val, ty))
-                }
-                syn::Lit::Bool(lb) => Some(Expr::BoolLit(lb.value)),
-                _ => {
-                    self.err(el.span(), "E-RS-LIT", "unsupported literal");
-                    None
-                }
-            },
-            syn::Expr::Path(ep) => {
-                if ep.path.segments.len() == 1 {
-                    Some(Expr::Var(ep.path.segments[0].ident.to_string()))
-                } else {
-                    self.err(ep.span(), "E-RS-PATH", "unsupported qualified path");
-                    None
-                }
-            }
+            syn::Expr::Lit(el) => self.parse_lit(el, expected),
+            syn::Expr::Path(ep) => self.parse_path(ep),
             syn::Expr::Reference(er) => {
                 let inner = self.parse_expr(&er.expr, None)?;
                 Some(Expr::Borrow {
@@ -680,58 +543,8 @@ impl<'a> RustParser<'a> {
                     is_mut: er.mutability.is_some(),
                 })
             }
-            syn::Expr::Unary(eu) => match eu.op {
-                syn::UnOp::Deref(_) => {
-                    let inner = self.parse_expr(&eu.expr, None)?;
-                    Some(Expr::Deref(Box::new(inner)))
-                }
-                syn::UnOp::Neg(_) => {
-                    let inner = self.parse_expr(&eu.expr, expected)?;
-                    Some(Expr::Unary {
-                        op: UnOp::Neg,
-                        expr: Box::new(inner),
-                    })
-                }
-                syn::UnOp::Not(_) => {
-                    let inner = self.parse_expr(&eu.expr, expected)?;
-                    Some(Expr::Unary {
-                        op: UnOp::Not,
-                        expr: Box::new(inner),
-                    })
-                }
-                _ => {
-                    self.err(eu.span(), "E-RS-UNOP", "unsupported unary operator");
-                    None
-                }
-            },
-            syn::Expr::Binary(eb) => {
-                let op = match eb.op {
-                    syn::BinOp::Add(_) => BinOp::Add,
-                    syn::BinOp::Sub(_) => BinOp::Sub,
-                    syn::BinOp::Mul(_) => BinOp::Mul,
-                    syn::BinOp::Div(_) => BinOp::Div,
-                    syn::BinOp::Rem(_) => BinOp::Rem,
-                    syn::BinOp::Eq(_) => BinOp::Eq,
-                    syn::BinOp::Ne(_) => BinOp::Ne,
-                    syn::BinOp::Lt(_) => BinOp::Lt,
-                    syn::BinOp::Le(_) => BinOp::Le,
-                    syn::BinOp::Gt(_) => BinOp::Gt,
-                    syn::BinOp::Ge(_) => BinOp::Ge,
-                    syn::BinOp::And(_) => BinOp::And,
-                    syn::BinOp::Or(_) => BinOp::Or,
-                    _ => {
-                        self.err(eb.span(), "E-RS-BINOP", "unsupported binary operator");
-                        return None;
-                    }
-                };
-                let lhs = self.parse_expr(&eb.left, None)?;
-                let rhs = self.parse_expr(&eb.right, None)?;
-                Some(Expr::Binary {
-                    op,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                })
-            }
+            syn::Expr::Unary(eu) => self.parse_unary(eu, expected),
+            syn::Expr::Binary(eb) => self.parse_binary(eb),
             syn::Expr::Cast(ec) => {
                 let ty = self.parse_ty(&ec.ty)?;
                 let inner = self.parse_expr(&ec.expr, None)?;
@@ -740,20 +553,7 @@ impl<'a> RustParser<'a> {
                     ty,
                 })
             }
-            syn::Expr::Field(ef) => {
-                let base = self.parse_expr(&ef.base, None)?;
-                let field = match &ef.member {
-                    syn::Member::Named(id) => id.to_string(),
-                    syn::Member::Unnamed(_) => {
-                        self.err(ef.span(), "E-RS-FIELD", "tuple fields not supported");
-                        return None;
-                    }
-                };
-                Some(Expr::Field {
-                    base: Box::new(base),
-                    field,
-                })
-            }
+            syn::Expr::Field(ef) => self.parse_field(ef),
             syn::Expr::Index(ei) => {
                 let base = self.parse_expr(&ei.expr, None)?;
                 let index = self.parse_expr(&ei.index, Some(&Ty::USize))?;
@@ -762,133 +562,19 @@ impl<'a> RustParser<'a> {
                     index: Box::new(index),
                 })
             }
-            syn::Expr::Call(ec) => {
-                if let syn::Expr::Path(ep) = &*ec.func {
-                    // Handle `Vec::<T>::new()`
-                    if ep.path.segments.len() == 2
-                        && ep.path.segments[0].ident == "Vec"
-                        && ep.path.segments[1].ident == "new"
-                    {
-                        let elem_ty = match &ep.path.segments[0].arguments {
-                            syn::PathArguments::AngleBracketed(ab) => {
-                                if let Some(syn::GenericArgument::Type(t)) = ab.args.first() {
-                                    self.parse_ty(t)?
-                                } else {
-                                    return None;
-                                }
-                            }
-                            _ => match expected {
-                                Some(Ty::Vec(t)) => (**t).clone(),
-                                _ => {
-                                    self.err(ec.span(), "E-RS-VEC", "Vec::new needs element type");
-                                    return None;
-                                }
-                            },
-                        };
-                        return Some(Expr::VecLit {
-                            elem_ty,
-                            elems: Vec::new(),
-                        });
-                    }
-                    if ep.path.segments.len() == 1 {
-                        let func = ep.path.segments[0].ident.to_string();
-                        let mut args = Vec::new();
-                        for a in &ec.args {
-                            args.push(self.parse_expr(a, None)?);
-                        }
-                        return Some(Expr::Call { func, args });
-                    }
-                }
-                self.err(ec.span(), "E-RS-CALL", "unsupported call target");
-                None
-            }
-            syn::Expr::MethodCall(mc) => {
-                let recv = self.parse_expr(&mc.receiver, None)?;
-                let mname = mc.method.to_string();
-                match mname.as_str() {
-                    "clone" => Some(Expr::Clone(Box::new(recv))),
-                    "len" => Some(Expr::MethodCall {
-                        receiver: Box::new(recv),
-                        method: BuiltinMethod::Len,
-                        args: Vec::new(),
-                    }),
-                    "push" => {
-                        let mut args = Vec::new();
-                        for a in &mc.args {
-                            args.push(self.parse_expr(a, None)?);
-                        }
-                        Some(Expr::MethodCall {
-                            receiver: Box::new(recv),
-                            method: BuiltinMethod::Push,
-                            args,
-                        })
-                    }
-                    "pop" => Some(Expr::MethodCall {
-                        receiver: Box::new(recv),
-                        method: BuiltinMethod::Pop,
-                        args: Vec::new(),
-                    }),
-                    _ => {
-                        self.err(
-                            mc.span(),
-                            "E-RS-METHOD",
-                            format!("unsupported method `{mname}`"),
-                        );
-                        None
-                    }
-                }
-            }
-            syn::Expr::Struct(es) => {
-                let name = es.path.segments.last()?.ident.to_string();
-                let mut fields = Vec::new();
-                for f in &es.fields {
-                    let fname = match &f.member {
-                        syn::Member::Named(id) => id.to_string(),
-                        _ => return None,
-                    };
-                    let fty = self
-                        .structs
-                        .get(&name)
-                        .and_then(|s| s.fields.iter().find(|(n, _)| n == &fname))
-                        .map(|(_, t)| t.clone());
-                    let val = self.parse_expr(&f.expr, fty.as_ref())?;
-                    fields.push((fname, val));
-                }
-                Some(Expr::StructLit { name, fields })
-            }
+            syn::Expr::Call(ec) => self.parse_call(ec, expected),
+            syn::Expr::MethodCall(mc) => self.parse_method_call(mc),
+            syn::Expr::Struct(es) => self.parse_struct_lit(es),
             syn::Expr::Array(ea) => {
                 let elem_ty = match expected {
                     Some(Ty::Array(et, _)) => (**et).clone(),
                     _ => Ty::I32,
                 };
-                let mut elems = Vec::new();
-                for e in &ea.elems {
-                    elems.push(self.parse_expr(e, Some(&elem_ty))?);
-                }
-                let final_ty = elems.first().and_then(infer_lit_ty).unwrap_or(elem_ty);
-                Some(Expr::ArrayLit {
-                    elem_ty: final_ty,
-                    elems,
-                })
+                let (elem_ty, elems) = self.parse_seq_lit(&ea.elems, elem_ty)?;
+                Some(Expr::ArrayLit { elem_ty, elems })
             }
             syn::Expr::Macro(em) if em.mac.path.is_ident("vec") => {
-                let elem_ty = match expected {
-                    Some(Ty::Vec(et)) => (**et).clone(),
-                    _ => Ty::I32,
-                };
-                let parsed: syn::punctuated::Punctuated<syn::Expr, syn::Token![,]> = em
-                    .mac
-                    .parse_body_with(syn::punctuated::Punctuated::parse_terminated)
-                    .ok()?;
-                let mut elems = Vec::new();
-                for e in &parsed {
-                    elems.push(self.parse_expr(e, Some(&elem_ty))?);
-                }
-                let final_ty = elems.first().and_then(infer_lit_ty).unwrap_or(elem_ty);
-                Some(Expr::VecLit {
-                    elem_ty: final_ty,
-                    elems,
-                })
+                self.parse_vec_macro(em, expected)
             }
             syn::Expr::Unsafe(u) => {
                 self.err(u.span(), "E-RS-UNSAFE", "unsafe expression is forbidden");
@@ -900,6 +586,249 @@ impl<'a> RustParser<'a> {
             }
         }
     }
+
+    /// Integer and boolean literals; an unsuffixed integer takes the expected type.
+    fn parse_lit(&mut self, el: &syn::ExprLit, expected: Option<&Ty>) -> Option<Expr> {
+        match &el.lit {
+            syn::Lit::Int(li) => {
+                let ty = match li.suffix() {
+                    "" => expected.cloned().unwrap_or(Ty::I32),
+                    suffix => match int_suffix_ty(suffix) {
+                        Some(ty) => ty,
+                        None => {
+                            self.err(
+                                li.span(),
+                                "E-RS-LIT",
+                                format!("unsupported integer suffix `{suffix}`"),
+                            );
+                            return None;
+                        }
+                    },
+                };
+                let val = li.base10_parse::<i64>().ok()?;
+                Some(Expr::IntLit(val, ty))
+            }
+            syn::Lit::Bool(lb) => Some(Expr::BoolLit(lb.value)),
+            _ => {
+                self.err(el.span(), "E-RS-LIT", "unsupported literal");
+                None
+            }
+        }
+    }
+
+    fn parse_path(&mut self, ep: &syn::ExprPath) -> Option<Expr> {
+        if ep.path.segments.len() == 1 {
+            Some(Expr::Var(ep.path.segments[0].ident.to_string()))
+        } else {
+            self.err(ep.span(), "E-RS-PATH", "unsupported qualified path");
+            None
+        }
+    }
+
+    fn parse_unary(&mut self, eu: &syn::ExprUnary, expected: Option<&Ty>) -> Option<Expr> {
+        let op = match eu.op {
+            syn::UnOp::Deref(_) => {
+                let inner = self.parse_expr(&eu.expr, None)?;
+                return Some(Expr::Deref(Box::new(inner)));
+            }
+            syn::UnOp::Neg(_) => UnOp::Neg,
+            syn::UnOp::Not(_) => UnOp::Not,
+            _ => {
+                self.err(eu.span(), "E-RS-UNOP", "unsupported unary operator");
+                return None;
+            }
+        };
+        let inner = self.parse_expr(&eu.expr, expected)?;
+        Some(Expr::Unary {
+            op,
+            expr: Box::new(inner),
+        })
+    }
+
+    fn parse_binary(&mut self, eb: &syn::ExprBinary) -> Option<Expr> {
+        let Some(op) = binop_from_syn(&eb.op) else {
+            self.err(eb.span(), "E-RS-BINOP", "unsupported binary operator");
+            return None;
+        };
+        let lhs = self.parse_expr(&eb.left, None)?;
+        let rhs = self.parse_expr(&eb.right, None)?;
+        Some(Expr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        })
+    }
+
+    fn parse_field(&mut self, ef: &syn::ExprField) -> Option<Expr> {
+        let base = self.parse_expr(&ef.base, None)?;
+        let field = match &ef.member {
+            syn::Member::Named(id) => id.to_string(),
+            syn::Member::Unnamed(_) => {
+                self.err(ef.span(), "E-RS-FIELD", "tuple fields not supported");
+                return None;
+            }
+        };
+        Some(Expr::Field {
+            base: Box::new(base),
+            field,
+        })
+    }
+
+    /// Parses each of `args` with no expected type.
+    fn parse_args<'e>(
+        &mut self,
+        args: impl IntoIterator<Item = &'e syn::Expr>,
+    ) -> Option<Vec<Expr>> {
+        args.into_iter().map(|a| self.parse_expr(a, None)).collect()
+    }
+
+    /// Free-function calls and `Vec::<T>::new()`.
+    fn parse_call(&mut self, ec: &syn::ExprCall, expected: Option<&Ty>) -> Option<Expr> {
+        if let syn::Expr::Path(ep) = &*ec.func {
+            let segs = &ep.path.segments;
+            if segs.len() == 2 && segs[0].ident == "Vec" && segs[1].ident == "new" {
+                return self.parse_vec_new(ec, &segs[0].arguments, expected);
+            }
+            if segs.len() == 1 {
+                let func = segs[0].ident.to_string();
+                let args = self.parse_args(&ec.args)?;
+                return Some(Expr::Call { func, args });
+            }
+        }
+        self.err(ec.span(), "E-RS-CALL", "unsupported call target");
+        None
+    }
+
+    /// `Vec::<T>::new()`, or `Vec::new()` where the expected type names `T`.
+    fn parse_vec_new(
+        &mut self,
+        ec: &syn::ExprCall,
+        vec_args: &syn::PathArguments,
+        expected: Option<&Ty>,
+    ) -> Option<Expr> {
+        let elem_ty = match vec_args {
+            syn::PathArguments::AngleBracketed(ab) => match ab.args.first() {
+                Some(syn::GenericArgument::Type(t)) => self.parse_ty(t)?,
+                _ => return None,
+            },
+            _ => match expected {
+                Some(Ty::Vec(t)) => (**t).clone(),
+                _ => {
+                    self.err(ec.span(), "E-RS-VEC", "Vec::new needs element type");
+                    return None;
+                }
+            },
+        };
+        Some(Expr::VecLit {
+            elem_ty,
+            elems: Vec::new(),
+        })
+    }
+
+    fn parse_method_call(&mut self, mc: &syn::ExprMethodCall) -> Option<Expr> {
+        let recv = self.parse_expr(&mc.receiver, None)?;
+        let mname = mc.method.to_string();
+        let (method, args) = match mname.as_str() {
+            "clone" => return Some(Expr::Clone(Box::new(recv))),
+            "len" => (BuiltinMethod::Len, Vec::new()),
+            "push" => (BuiltinMethod::Push, self.parse_args(&mc.args)?),
+            "pop" => (BuiltinMethod::Pop, Vec::new()),
+            _ => {
+                self.err(
+                    mc.span(),
+                    "E-RS-METHOD",
+                    format!("unsupported method `{mname}`"),
+                );
+                return None;
+            }
+        };
+        Some(Expr::MethodCall {
+            receiver: Box::new(recv),
+            method,
+            args,
+        })
+    }
+
+    /// Struct literal; each field value takes the declared field type.
+    fn parse_struct_lit(&mut self, es: &syn::ExprStruct) -> Option<Expr> {
+        let name = es.path.segments.last()?.ident.to_string();
+        let mut fields = Vec::new();
+        for f in &es.fields {
+            let fname = match &f.member {
+                syn::Member::Named(id) => id.to_string(),
+                _ => return None,
+            };
+            let fty = self
+                .structs
+                .get(&name)
+                .and_then(|s| s.fields.iter().find(|(n, _)| n == &fname))
+                .map(|(_, t)| t.clone());
+            let val = self.parse_expr(&f.expr, fty.as_ref())?;
+            fields.push((fname, val));
+        }
+        Some(Expr::StructLit { name, fields })
+    }
+
+    /// `vec![...]`; elements take the expected element type.
+    fn parse_vec_macro(&mut self, em: &syn::ExprMacro, expected: Option<&Ty>) -> Option<Expr> {
+        let elem_ty = match expected {
+            Some(Ty::Vec(et)) => (**et).clone(),
+            _ => Ty::I32,
+        };
+        let parsed: syn::punctuated::Punctuated<syn::Expr, syn::Token![,]> = em
+            .mac
+            .parse_body_with(syn::punctuated::Punctuated::parse_terminated)
+            .ok()?;
+        let (elem_ty, elems) = self.parse_seq_lit(&parsed, elem_ty)?;
+        Some(Expr::VecLit { elem_ty, elems })
+    }
+
+    /// Elements of an array or vector literal, each expecting `elem_ty`; the
+    /// literal's element type is then taken from the first element when it
+    /// states one.
+    fn parse_seq_lit<'e>(
+        &mut self,
+        items: impl IntoIterator<Item = &'e syn::Expr>,
+        elem_ty: Ty,
+    ) -> Option<(Ty, Vec<Expr>)> {
+        let mut elems = Vec::new();
+        for e in items {
+            elems.push(self.parse_expr(e, Some(&elem_ty))?);
+        }
+        let final_ty = elems.first().and_then(infer_lit_ty).unwrap_or(elem_ty);
+        Some((final_ty, elems))
+    }
+}
+
+/// Type named by a Rust integer-literal suffix.
+fn int_suffix_ty(suffix: &str) -> Option<Ty> {
+    match suffix {
+        "i32" => Some(Ty::I32),
+        "i64" => Some(Ty::I64),
+        "u32" => Some(Ty::U32),
+        "u64" => Some(Ty::U64),
+        "usize" => Some(Ty::USize),
+        _ => None,
+    }
+}
+
+fn binop_from_syn(op: &syn::BinOp) -> Option<BinOp> {
+    Some(match op {
+        syn::BinOp::Add(_) => BinOp::Add,
+        syn::BinOp::Sub(_) => BinOp::Sub,
+        syn::BinOp::Mul(_) => BinOp::Mul,
+        syn::BinOp::Div(_) => BinOp::Div,
+        syn::BinOp::Rem(_) => BinOp::Rem,
+        syn::BinOp::Eq(_) => BinOp::Eq,
+        syn::BinOp::Ne(_) => BinOp::Ne,
+        syn::BinOp::Lt(_) => BinOp::Lt,
+        syn::BinOp::Le(_) => BinOp::Le,
+        syn::BinOp::Gt(_) => BinOp::Gt,
+        syn::BinOp::Ge(_) => BinOp::Ge,
+        syn::BinOp::And(_) => BinOp::And,
+        syn::BinOp::Or(_) => BinOp::Or,
+        _ => return None,
+    })
 }
 
 fn infer_lit_ty(expr: &Expr) -> Option<Ty> {
