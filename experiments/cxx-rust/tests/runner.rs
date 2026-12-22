@@ -21,7 +21,7 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn exp(args: &[&str]) -> Outcome {
-    run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    run(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
 }
 
 const ROUND_TRIP: &str = "ir1_eq_ir2=1 ir2_eq_ir3=1 r1_eq_r2=1 unsafe=0\n";
