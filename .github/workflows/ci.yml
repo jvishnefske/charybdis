@@ -67,11 +67,51 @@ jobs:
       # over tools/cxx-regularize, with the clang-tools of the same LLVM.
       - run: nix develop .#cxx-regularize -c ./scripts/cxx-tool-lint.sh
 
-  flake:
-    name: Flake check
+  # `nix flake check` builds every check of the flake; the test shards take
+  # most of an hour together, so each check builds on its own runner. The
+  # list of checks comes from the flake itself, so a new check is built
+  # without editing this file.
+  flake-eval:
+    name: Flake check (evaluate)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
+    outputs:
+      checks: ${{ steps.list.outputs.checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
-      - run: nix flake check -L
+      # Every output evaluates (dev shells, packages, checks, formatter).
+      - run: nix flake check --no-build -L
+      - id: list
+        run: echo "checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames)" >> "$GITHUB_OUTPUT"
+
+  flake-build:
+    name: Flake check (${{ matrix.check }})
+    needs: flake-eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.flake-eval.outputs.checks) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - env:
+          CHECK: ${{ matrix.check }}
+        run: nix build -L --no-link ".#checks.x86_64-linux.$CHECK"
+
+  # The one status that says the whole flake check passed.
+  flake:
+    name: Flake check
+    needs: [flake-eval, flake-build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          EVAL: ${{ needs.flake-eval.result }}
+          BUILD: ${{ needs.flake-build.result }}
+        run: |
+          echo "evaluate: $EVAL, build every check: $BUILD"
+          test "$EVAL" = success && test "$BUILD" = success
