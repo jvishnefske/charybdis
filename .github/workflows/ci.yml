@@ -53,6 +53,8 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - run: nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: nix develop -c shellcheck --severity=style scripts/*.sh corpus/cxx/check-corpus.sh
+      # Every tracked file is in exactly one of sonar.sources / sonar.tests.
+      - run: nix develop -c ./scripts/sonar-scope.sh
 
   cxx-tool:
     name: C++ rewriter (build, clang-format, clang-tidy)
