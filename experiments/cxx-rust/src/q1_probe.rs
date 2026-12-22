@@ -17,10 +17,24 @@ pub struct CFrontendProbe {
     pub unknown_type_count: usize,
 }
 
+impl CFrontendProbe {
+    /// The probe of a file that did not get as far as `stage` (0: clang,
+    /// 1: the C-track importer).
+    fn failed_at(stage: u8) -> Self {
+        Self {
+            clang_json_ok: stage > 0,
+            c_ir_import_ok: false,
+            c_ir_clean: false,
+            unsupported_count: 0,
+            unknown_type_count: 0,
+        }
+    }
+}
+
 /// Probes `cpp_path` using `clang++ -std=c++17 -fsyntax-only -Xclang -ast-dump=json`
 /// and feeds the JSON into `charybdis_frontend::import::import_tu`.
 pub fn probe_c_frontend(cpp_path: &Path) -> CFrontendProbe {
-    let out = match Command::new("clang++")
+    let out = Command::new("clang++")
         .args([
             "-std=c++17",
             "-w",
@@ -29,50 +43,30 @@ pub fn probe_c_frontend(cpp_path: &Path) -> CFrontendProbe {
             "-ast-dump=json",
         ])
         .arg(cpp_path)
-        .output()
-    {
-        Ok(o) => o,
-        Err(_) => {
-            return CFrontendProbe {
-                clang_json_ok: false,
-                c_ir_import_ok: false,
-                c_ir_clean: false,
-                unsupported_count: 0,
-                unknown_type_count: 0,
-            }
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            probe_clang_json(&String::from_utf8_lossy(&o.stdout), cpp_path)
         }
-    };
-    if !out.status.success() {
-        return CFrontendProbe {
-            clang_json_ok: false,
-            c_ir_import_ok: false,
-            c_ir_clean: false,
-            unsupported_count: 0,
-            unknown_type_count: 0,
-        };
+        _ => CFrontendProbe::failed_at(0),
     }
-    let json_text = String::from_utf8_lossy(&out.stdout);
+}
+
+/// The pure half of [`probe_c_frontend`]: imports clang's JSON dump of
+/// `cpp_path` with the C-track importer and counts what it could not model.
+pub fn probe_clang_json(json_text: &str, cpp_path: &Path) -> CFrontendProbe {
     let path_str = cpp_path.to_string_lossy().into_owned();
     let fname = cpp_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path_str.clone());
-    let tu = match import_tu(&json_text, &path_str, &|f| {
+    let Ok(tu) = import_tu(json_text, &path_str, &|f| {
         f == path_str
             || Path::new(f)
                 .file_name()
                 .is_some_and(|n| n.to_string_lossy() == fname)
-    }) {
-        Ok(t) => t,
-        Err(_) => {
-            return CFrontendProbe {
-                clang_json_ok: true,
-                c_ir_import_ok: false,
-                c_ir_clean: false,
-                unsupported_count: 0,
-                unknown_type_count: 0,
-            }
-        }
+    }) else {
+        return CFrontendProbe::failed_at(1);
     };
     let (unsup, unk, user_defs) = count_tu_gaps(&tu);
     CFrontendProbe {
