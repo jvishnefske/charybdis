@@ -50,191 +50,216 @@ struct Tok {
 }
 
 fn lex(src: &str, file: &str) -> Result<Vec<Tok>, Vec<Diag>> {
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    let mut line: u32 = 1;
-    let mut col: u32 = 1;
-    let mut toks = Vec::new();
-    let mut diags = Vec::new();
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\n' {
-            i += 1;
-            line += 1;
-            col = 1;
-            continue;
-        }
-        if b.is_ascii_whitespace() {
-            i += 1;
-            col += 1;
-            continue;
-        }
-        // Line comment or preprocessor `#include`
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            col += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                if bytes[i] == b'\n' {
-                    line += 1;
-                    col = 1;
-                } else {
-                    col += 1;
-                }
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            col += 2;
-            continue;
-        }
-        if b == b'#' {
-            let start_line = line;
-            let start_col = col;
-            let start = i;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            let directive = src[start..i].trim();
-            if !directive.starts_with("#include") {
-                diags.push(Diag::new(
-                    file,
-                    start_line,
-                    start_col,
-                    "E-CPP-PREPROC",
-                    format!("unsupported preprocessor directive: `{directive}`"),
-                ));
-            }
-            continue;
-        }
-
-        let start_col = col;
-        if b == b'"' {
-            i += 1;
-            col += 1;
-            let mut s = String::new();
-            while i < bytes.len() && bytes[i] != b'"' {
-                s.push(bytes[i] as char);
-                i += 1;
-                col += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-                col += 1;
-            }
-            toks.push(Tok {
-                kind: TokKind::Str(s),
-                line,
-                col: start_col,
-            });
-            continue;
-        }
-
-        if b.is_ascii_digit() {
-            let start = i;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                i += 1;
-                col += 1;
-            }
-            let num: i64 = src[start..i].parse().unwrap_or(0);
-            let suf_start = i;
-            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
-                i += 1;
-                col += 1;
-            }
-            let suf = if suf_start < i {
-                Some(src[suf_start..i].to_string())
-            } else {
-                None
-            };
-            toks.push(Tok {
-                kind: TokKind::Int(num, suf),
-                line,
-                col: start_col,
-            });
-            continue;
-        }
-
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-                col += 1;
-            }
-            toks.push(Tok {
-                kind: TokKind::Ident(src[start..i].to_string()),
-                line,
-                col: start_col,
-            });
-            continue;
-        }
-
-        let next = bytes.get(i + 1).copied();
-        let (kind, len) = match (b, next) {
-            (b':', Some(b':')) => (TokKind::ColonColon, 2),
-            (b'+', Some(b'+')) => (TokKind::PlusPlus, 2),
-            (b'=', Some(b'=')) => (TokKind::EqEq, 2),
-            (b'!', Some(b'=')) => (TokKind::BangEq, 2),
-            (b'<', Some(b'=')) => (TokKind::Le, 2),
-            (b'>', Some(b'=')) => (TokKind::Ge, 2),
-            (b'&', Some(b'&')) => (TokKind::AmpAmp, 2),
-            (b'|', Some(b'|')) => (TokKind::PipePipe, 2),
-            (b'(', _) => (TokKind::LParen, 1),
-            (b')', _) => (TokKind::RParen, 1),
-            (b'{', _) => (TokKind::LBrace, 1),
-            (b'}', _) => (TokKind::RBrace, 1),
-            (b'[', _) => (TokKind::LBracket, 1),
-            (b']', _) => (TokKind::RBracket, 1),
-            (b';', _) => (TokKind::Semi, 1),
-            (b',', _) => (TokKind::Comma, 1),
-            (b'.', _) => (TokKind::Dot, 1),
-            (b'+', _) => (TokKind::Plus, 1),
-            (b'-', _) => (TokKind::Minus, 1),
-            (b'*', _) => (TokKind::Star, 1),
-            (b'/', _) => (TokKind::Slash, 1),
-            (b'%', _) => (TokKind::Percent, 1),
-            (b'!', _) => (TokKind::Bang, 1),
-            (b'=', _) => (TokKind::Eq, 1),
-            (b'<', _) => (TokKind::Lt, 1),
-            (b'>', _) => (TokKind::Gt, 1),
-            (b'&', _) => (TokKind::Amp, 1),
-            _ => {
-                diags.push(Diag::new(
-                    file,
-                    line,
-                    start_col,
-                    "E-SYNTAX",
-                    format!("unexpected character `{}`", b as char),
-                ));
-                i += 1;
-                col += 1;
-                continue;
-            }
-        };
-        toks.push(Tok {
-            kind,
-            line,
-            col: start_col,
-        });
-        i += len;
-        col += len as u32;
+    let mut lx = Lexer {
+        src,
+        bytes: src.as_bytes(),
+        file,
+        i: 0,
+        line: 1,
+        col: 1,
+        toks: Vec::new(),
+        diags: Vec::new(),
+    };
+    while lx.i < lx.bytes.len() {
+        lx.step();
     }
-
-    toks.push(Tok {
+    lx.toks.push(Tok {
         kind: TokKind::Eof,
-        line,
-        col,
+        line: lx.line,
+        col: lx.col,
     });
-    if diags.is_empty() {
-        Ok(toks)
+    if lx.diags.is_empty() {
+        Ok(lx.toks)
     } else {
-        Err(diags)
+        Err(lx.diags)
     }
+}
+
+/// Byte-level scanner state for [`lex`].
+struct Lexer<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    file: &'a str,
+    i: usize,
+    line: u32,
+    col: u32,
+    toks: Vec<Tok>,
+    diags: Vec<Diag>,
+}
+
+impl Lexer<'_> {
+    /// Byte at offset `k` from the cursor, if any.
+    fn at(&self, k: usize) -> Option<u8> {
+        self.bytes.get(self.i + k).copied()
+    }
+
+    /// Advances the cursor by one byte on the current line.
+    fn advance(&mut self) {
+        self.i += 1;
+        self.col += 1;
+    }
+
+    /// Advances while `pred` holds for the byte under the cursor.
+    fn advance_while(&mut self, pred: impl Fn(u8) -> bool) {
+        while self.at(0).is_some_and(&pred) {
+            self.advance();
+        }
+    }
+
+    fn push(&mut self, kind: TokKind, col: u32) {
+        self.toks.push(Tok {
+            kind,
+            line: self.line,
+            col,
+        });
+    }
+
+    /// Consumes whitespace, a comment, a directive or one token.
+    fn step(&mut self) {
+        let b = self.bytes[self.i];
+        let next = self.at(1);
+        match b {
+            b'\n' => {
+                self.i += 1;
+                self.line += 1;
+                self.col = 1;
+            }
+            _ if b.is_ascii_whitespace() => self.advance(),
+            b'/' if next == Some(b'/') => self.skip_line(),
+            b'/' if next == Some(b'*') => self.skip_block_comment(),
+            b'#' => self.directive(),
+            b'"' => self.string(),
+            _ if b.is_ascii_digit() => self.number(),
+            _ if b.is_ascii_alphabetic() || b == b'_' => self.ident(),
+            _ => self.punct(b, next),
+        }
+    }
+
+    /// Skips to the end of the line (a `//` comment); the newline itself is
+    /// left for [`Lexer::step`].
+    fn skip_line(&mut self) {
+        while self.i < self.bytes.len() && self.bytes[self.i] != b'\n' {
+            self.i += 1;
+        }
+    }
+
+    fn skip_block_comment(&mut self) {
+        self.i += 2;
+        self.col += 2;
+        while self.i + 1 < self.bytes.len()
+            && !(self.bytes[self.i] == b'*' && self.bytes[self.i + 1] == b'/')
+        {
+            if self.bytes[self.i] == b'\n' {
+                self.line += 1;
+                self.col = 1;
+            } else {
+                self.col += 1;
+            }
+            self.i += 1;
+        }
+        self.i = (self.i + 2).min(self.bytes.len());
+        self.col += 2;
+    }
+
+    /// A preprocessor line; only `#include` is accepted.
+    fn directive(&mut self) {
+        let (start, start_col) = (self.i, self.col);
+        self.skip_line();
+        let directive = self.src[start..self.i].trim();
+        if !directive.starts_with("#include") {
+            self.diags.push(Diag::new(
+                self.file,
+                self.line,
+                start_col,
+                "E-CPP-PREPROC",
+                format!("unsupported preprocessor directive: `{directive}`"),
+            ));
+        }
+    }
+
+    fn string(&mut self) {
+        let start_col = self.col;
+        self.advance();
+        let mut s = String::new();
+        while let Some(c) = self.at(0).filter(|&c| c != b'"') {
+            s.push(c as char);
+            self.advance();
+        }
+        if self.i < self.bytes.len() {
+            self.advance();
+        }
+        self.push(TokKind::Str(s), start_col);
+    }
+
+    /// Decimal integer with an optional alphabetic suffix (`LL`, `U`, ...).
+    fn number(&mut self) {
+        let (start, start_col) = (self.i, self.col);
+        self.advance_while(|c| c.is_ascii_digit());
+        let num: i64 = self.src[start..self.i].parse().unwrap_or(0);
+        let suf_start = self.i;
+        self.advance_while(|c| c.is_ascii_alphabetic());
+        let suf = (suf_start < self.i).then(|| self.src[suf_start..self.i].to_string());
+        self.push(TokKind::Int(num, suf), start_col);
+    }
+
+    fn ident(&mut self) {
+        let (start, start_col) = (self.i, self.col);
+        self.advance_while(|c| c.is_ascii_alphanumeric() || c == b'_');
+        let text = self.src[start..self.i].to_string();
+        self.push(TokKind::Ident(text), start_col);
+    }
+
+    fn punct(&mut self, b: u8, next: Option<u8>) {
+        let start_col = self.col;
+        let Some((kind, len)) = punct_kind(b, next) else {
+            self.diags.push(Diag::new(
+                self.file,
+                self.line,
+                start_col,
+                "E-SYNTAX",
+                format!("unexpected character `{}`", b as char),
+            ));
+            self.advance();
+            return;
+        };
+        self.push(kind, start_col);
+        self.i += len;
+        self.col += len as u32;
+    }
+}
+
+/// Punctuator starting with `b` (and `next`, for two-byte ones) and its length.
+fn punct_kind(b: u8, next: Option<u8>) -> Option<(TokKind, usize)> {
+    Some(match (b, next) {
+        (b':', Some(b':')) => (TokKind::ColonColon, 2),
+        (b'+', Some(b'+')) => (TokKind::PlusPlus, 2),
+        (b'=', Some(b'=')) => (TokKind::EqEq, 2),
+        (b'!', Some(b'=')) => (TokKind::BangEq, 2),
+        (b'<', Some(b'=')) => (TokKind::Le, 2),
+        (b'>', Some(b'=')) => (TokKind::Ge, 2),
+        (b'&', Some(b'&')) => (TokKind::AmpAmp, 2),
+        (b'|', Some(b'|')) => (TokKind::PipePipe, 2),
+        (b'(', _) => (TokKind::LParen, 1),
+        (b')', _) => (TokKind::RParen, 1),
+        (b'{', _) => (TokKind::LBrace, 1),
+        (b'}', _) => (TokKind::RBrace, 1),
+        (b'[', _) => (TokKind::LBracket, 1),
+        (b']', _) => (TokKind::RBracket, 1),
+        (b';', _) => (TokKind::Semi, 1),
+        (b',', _) => (TokKind::Comma, 1),
+        (b'.', _) => (TokKind::Dot, 1),
+        (b'+', _) => (TokKind::Plus, 1),
+        (b'-', _) => (TokKind::Minus, 1),
+        (b'*', _) => (TokKind::Star, 1),
+        (b'/', _) => (TokKind::Slash, 1),
+        (b'%', _) => (TokKind::Percent, 1),
+        (b'!', _) => (TokKind::Bang, 1),
+        (b'=', _) => (TokKind::Eq, 1),
+        (b'<', _) => (TokKind::Lt, 1),
+        (b'>', _) => (TokKind::Gt, 1),
+        (b'&', _) => (TokKind::Amp, 1),
+        _ => return None,
+    })
 }
 
 /// Parses C++17 vertical-slice source directly into normalized [`Program`].
@@ -664,135 +689,166 @@ impl<'a> Parser<'a> {
             return None;
         }
         if self.at_ident("if") {
-            self.bump();
-            self.expect(&TokKind::LParen);
-            let (cond, _) = self.parse_expr(None)?;
-            self.expect(&TokKind::RParen);
-            let then_body = self.parse_block();
-            let else_body = if self.at_ident("else") {
-                self.bump();
-                if self.at_ident("if") {
-                    vec![self.parse_stmt()?]
-                } else {
-                    self.parse_block()
-                }
-            } else {
-                Vec::new()
-            };
-            return Some(Stmt::If {
-                cond,
-                then_body,
-                else_body,
-            });
+            return self.parse_if();
         }
         if self.at_ident("while") {
-            self.bump();
-            self.expect(&TokKind::LParen);
-            let (cond, _) = self.parse_expr(None)?;
-            self.expect(&TokKind::RParen);
-            let body = self.parse_block();
-            return Some(Stmt::While { cond, body });
+            return self.parse_while();
         }
         if self.at_ident("for") {
-            self.bump();
-            self.expect(&TokKind::LParen);
-            let ty = self.parse_ty(false)?;
-            let var = self.expect_ident()?;
-            self.expect(&TokKind::Eq);
-            let (start, _) = self.parse_expr(Some(&ty))?;
-            self.expect(&TokKind::Semi);
-            let cond_var = self.expect_ident()?;
-            if cond_var != var {
-                self.err(
-                    t.line,
-                    t.col,
-                    "E-FOR",
-                    "range for condition must compare loop var",
-                );
-                return None;
-            }
-            self.expect(&TokKind::Lt);
-            let (end, _) = self.parse_expr(Some(&ty))?;
-            self.expect(&TokKind::Semi);
-            self.expect(&TokKind::PlusPlus);
-            let inc_var = self.expect_ident()?;
-            if inc_var != var {
-                self.err(t.line, t.col, "E-FOR", "range for increment must be ++var");
-                return None;
-            }
-            self.expect(&TokKind::RParen);
-            let prev = self.locals.insert(var.clone(), ty.clone());
-            let body = self.parse_block();
-            if let Some(old) = prev {
-                self.locals.insert(var.clone(), old);
-            } else {
-                self.locals.remove(&var);
-            }
-            return Some(Stmt::ForRange {
-                var,
-                ty,
-                start,
-                end,
-                body,
-            });
+            return self.parse_for(&t);
         }
         if self.at_ident("return") {
-            self.bump();
-            if self.at(&TokKind::Semi) {
-                self.bump();
-                return Some(Stmt::Return(None));
-            }
-            let expected_ret = self.cur_ret.clone();
-            let (val, _) = self.parse_expr(Some(&expected_ret))?;
-            self.expect(&TokKind::Semi);
-            return Some(Stmt::Return(Some(val)));
+            return self.parse_return();
         }
         if self.at_ident("slice_rt") && self.peek_at(1).kind == TokKind::ColonColon {
-            self.bump();
-            self.bump();
-            let func = self.expect_ident()?;
-            if func != "println" {
-                self.err(t.line, t.col, "E-CALL", format!("unknown slice_rt::{func}"));
-                return None;
-            }
-            self.expect(&TokKind::LParen);
-            let (arg, _) = self.parse_expr(None)?;
-            self.expect(&TokKind::RParen);
-            self.expect(&TokKind::Semi);
-            return Some(Stmt::Print(arg));
+            return self.parse_print(&t);
         }
-
         if self.is_type_start() {
-            let is_const = self.at_ident("const");
-            let ty = self.parse_ty(false)?;
-            if ty.is_ref() {
-                self.err(
-                    t.line,
-                    t.col,
-                    "E-REF-LOCAL",
-                    "reference locals are forbidden",
-                );
-                return None;
-            }
-            let name = self.expect_ident()?;
-            if self.at(&TokKind::Semi) {
-                self.err(t.line, t.col, "E-UNINIT", "variable must be initialised");
-                return None;
-            }
-            self.expect(&TokKind::Eq);
-            let (raw_init, _) = self.parse_expr(Some(&ty))?;
-            let init = self.coerce_rvalue(raw_init, &ty);
-            self.expect(&TokKind::Semi);
-            self.locals.insert(name.clone(), ty.clone());
-            return Some(Stmt::Let {
-                name,
-                ty,
-                is_mut: !is_const,
-                init,
-            });
+            return self.parse_local(&t);
         }
+        self.parse_assign_or_expr()
+    }
 
-        // Assignment or expression statement
+    /// `( expr )` after a control keyword.
+    fn parse_paren_cond(&mut self) -> Option<Expr> {
+        self.expect(&TokKind::LParen);
+        let (cond, _) = self.parse_expr(None)?;
+        self.expect(&TokKind::RParen);
+        Some(cond)
+    }
+
+    fn parse_if(&mut self) -> Option<Stmt> {
+        self.bump();
+        let cond = self.parse_paren_cond()?;
+        let then_body = self.parse_block();
+        let else_body = if self.at_ident("else") {
+            self.bump();
+            if self.at_ident("if") {
+                vec![self.parse_stmt()?]
+            } else {
+                self.parse_block()
+            }
+        } else {
+            Vec::new()
+        };
+        Some(Stmt::If {
+            cond,
+            then_body,
+            else_body,
+        })
+    }
+
+    fn parse_while(&mut self) -> Option<Stmt> {
+        self.bump();
+        let cond = self.parse_paren_cond()?;
+        let body = self.parse_block();
+        Some(Stmt::While { cond, body })
+    }
+
+    /// Reads an identifier that must name the loop variable `var`, reporting
+    /// `msg` at the `for` keyword `t` otherwise.
+    fn expect_loop_var(&mut self, var: &str, t: &Tok, msg: &str) -> Option<()> {
+        let got = self.expect_ident()?;
+        if got != var {
+            self.err(t.line, t.col, "E-FOR", msg);
+            return None;
+        }
+        Some(())
+    }
+
+    /// `for (T v = start; v < end; ++v) { ... }`, the only loop form in the slice.
+    fn parse_for(&mut self, t: &Tok) -> Option<Stmt> {
+        self.bump();
+        self.expect(&TokKind::LParen);
+        let ty = self.parse_ty(false)?;
+        let var = self.expect_ident()?;
+        self.expect(&TokKind::Eq);
+        let (start, _) = self.parse_expr(Some(&ty))?;
+        self.expect(&TokKind::Semi);
+        self.expect_loop_var(&var, t, "range for condition must compare loop var")?;
+        self.expect(&TokKind::Lt);
+        let (end, _) = self.parse_expr(Some(&ty))?;
+        self.expect(&TokKind::Semi);
+        self.expect(&TokKind::PlusPlus);
+        self.expect_loop_var(&var, t, "range for increment must be ++var")?;
+        self.expect(&TokKind::RParen);
+        let prev = self.locals.insert(var.clone(), ty.clone());
+        let body = self.parse_block();
+        if let Some(old) = prev {
+            self.locals.insert(var.clone(), old);
+        } else {
+            self.locals.remove(&var);
+        }
+        Some(Stmt::ForRange {
+            var,
+            ty,
+            start,
+            end,
+            body,
+        })
+    }
+
+    fn parse_return(&mut self) -> Option<Stmt> {
+        self.bump();
+        if self.at(&TokKind::Semi) {
+            self.bump();
+            return Some(Stmt::Return(None));
+        }
+        let expected_ret = self.cur_ret.clone();
+        let (val, _) = self.parse_expr(Some(&expected_ret))?;
+        self.expect(&TokKind::Semi);
+        Some(Stmt::Return(Some(val)))
+    }
+
+    /// `slice_rt::println(expr);`
+    fn parse_print(&mut self, t: &Tok) -> Option<Stmt> {
+        self.bump();
+        self.bump();
+        let func = self.expect_ident()?;
+        if func != "println" {
+            self.err(t.line, t.col, "E-CALL", format!("unknown slice_rt::{func}"));
+            return None;
+        }
+        self.expect(&TokKind::LParen);
+        let (arg, _) = self.parse_expr(None)?;
+        self.expect(&TokKind::RParen);
+        self.expect(&TokKind::Semi);
+        Some(Stmt::Print(arg))
+    }
+
+    /// `[const] T name = init;`
+    fn parse_local(&mut self, t: &Tok) -> Option<Stmt> {
+        let is_const = self.at_ident("const");
+        let ty = self.parse_ty(false)?;
+        if ty.is_ref() {
+            self.err(
+                t.line,
+                t.col,
+                "E-REF-LOCAL",
+                "reference locals are forbidden",
+            );
+            return None;
+        }
+        let name = self.expect_ident()?;
+        if self.at(&TokKind::Semi) {
+            self.err(t.line, t.col, "E-UNINIT", "variable must be initialised");
+            return None;
+        }
+        self.expect(&TokKind::Eq);
+        let (raw_init, _) = self.parse_expr(Some(&ty))?;
+        let init = self.coerce_rvalue(raw_init, &ty);
+        self.expect(&TokKind::Semi);
+        self.locals.insert(name.clone(), ty.clone());
+        Some(Stmt::Let {
+            name,
+            ty,
+            is_mut: !is_const,
+            init,
+        })
+    }
+
+    /// Assignment `place = value;` or expression statement `expr;`.
+    fn parse_assign_or_expr(&mut self) -> Option<Stmt> {
         let (lhs, lhs_ty) = self.parse_expr_place()?;
         if self.at(&TokKind::Eq) {
             self.bump();
