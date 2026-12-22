@@ -1,0 +1,28 @@
+#[derive(Clone, Copy)]
+struct Pair {
+    a: i32,
+    b: i32,
+}
+
+fn scale_pair(p: &mut Pair, k: i32) {
+    p.a = (p.a * k);
+    p.b = (p.b * k);
+}
+
+fn swap_fields(p: &mut Pair) {
+    let tmp: i32 = p.a;
+    p.a = p.b;
+    p.b = tmp;
+}
+
+fn slice_main() -> i32 {
+    let mut p: Pair = Pair { a: 7i32, b: 13i32 };
+    swap_fields(&mut p);
+    scale_pair(&mut p, 3i32);
+    println!("{}", ((p.a * 100i32) + p.b));
+    return 0i32;
+}
+
+fn main() {
+    std::process::exit(slice_main());
+}

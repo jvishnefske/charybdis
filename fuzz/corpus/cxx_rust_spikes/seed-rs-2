@@ -1,0 +1,26 @@
+#[derive(Clone, Copy)]
+struct Mat2 {
+    m: [i32; 4],
+}
+
+fn mul_mat(a: &Mat2, b: &Mat2) -> Mat2 {
+    let c0: i32 = ((a.m[0usize] * b.m[0usize]) + (a.m[1usize] * b.m[2usize]));
+    let c1: i32 = ((a.m[0usize] * b.m[1usize]) + (a.m[1usize] * b.m[3usize]));
+    let c2: i32 = ((a.m[2usize] * b.m[0usize]) + (a.m[3usize] * b.m[2usize]));
+    let c3: i32 = ((a.m[2usize] * b.m[1usize]) + (a.m[3usize] * b.m[3usize]));
+    return Mat2 { m: [c0, c1, c2, c3] };
+}
+
+fn slice_main() -> i32 {
+    let fib: Mat2 = Mat2 { m: [1i32, 1i32, 1i32, 0i32] };
+    let mut cur: Mat2 = Mat2 { m: [1i32, 0i32, 0i32, 1i32] };
+    for i in 0usize..10usize {
+        cur = mul_mat(&cur, &fib);
+    }
+    println!("{}", ((cur.m[0usize] * 1000i32) + cur.m[1usize]));
+    return 0i32;
+}
+
+fn main() {
+    std::process::exit(slice_main());
+}

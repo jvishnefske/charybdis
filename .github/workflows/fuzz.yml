@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ir_types, import_tu, project_commands, ledger]
+        target: [ir_types, import_tu, project_commands, ledger, cxx_rust_spikes]
     defaults:
       run:
         # fuzz/rust-toolchain.toml selects nightly here; the main

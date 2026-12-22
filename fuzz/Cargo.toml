@@ -13,6 +13,7 @@ charybdis = { path = "../crates/charybdis" }
 charybdis-ir = { path = "../crates/charybdis-ir" }
 charybdis-frontend = { path = "../crates/charybdis-frontend" }
 charybdis-passes = { path = "../crates/charybdis-passes" }
+cxx-rust-exp = { path = "../experiments/cxx-rust" }
 
 # Its own workspace: the main workspace's members, lock file and coverage
 # are not affected.
@@ -42,6 +43,13 @@ bench = false
 [[bin]]
 name = "ledger"
 path = "fuzz_targets/ledger.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cxx_rust_spikes"
+path = "fuzz_targets/cxx_rust_spikes.rs"
 test = false
 doc = false
 bench = false

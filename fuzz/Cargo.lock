@@ -30,9 +30,22 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "charybdis"
 version = "0.1.0"
 dependencies = [
+ "charybdis-cxx",
  "charybdis-frontend",
  "charybdis-ir",
  "charybdis-passes",
+]
+
+[[package]]
+name = "charybdis-cxx"
+version = "0.1.0"
+dependencies = [
+ "charybdis-ir",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -52,6 +65,7 @@ dependencies = [
  "charybdis-frontend",
  "charybdis-ir",
  "charybdis-passes",
+ "cxx-rust-exp",
  "libfuzzer-sys",
 ]
 
@@ -64,6 +78,18 @@ name = "charybdis-passes"
 version = "0.1.0"
 dependencies = [
  "charybdis-ir",
+]
+
+[[package]]
+name = "cxx-rust-exp"
+version = "0.1.0"
+dependencies = [
+ "charybdis-cxx",
+ "charybdis-frontend",
+ "charybdis-ir",
+ "proc-macro2",
+ "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -122,6 +148,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -172,7 +208,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -193,6 +229,17 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "syn"
+version = "2.0.119"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
 
 [[package]]
 name = "syn"
