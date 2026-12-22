@@ -1066,19 +1066,9 @@ impl<'a> Parser<'a> {
                 Some(res)
             }
             TokKind::Int(v, suf) => {
-                let v = *v;
-                let suf = suf.clone();
+                let (v, suf) = (*v, suf.clone());
                 self.bump();
-                let ty = match suf.as_deref() {
-                    Some("LL") | Some("L") => Ty::I64,
-                    Some("U") => Ty::U32,
-                    Some("ULL") | Some("UL") => match expected {
-                        Some(Ty::USize) => Ty::USize,
-                        _ => Ty::U64,
-                    },
-                    Some("UZ") => Ty::USize,
-                    _ => expected.filter(|e| e.is_int()).cloned().unwrap_or(Ty::I32),
-                };
+                let ty = int_literal_ty(suf.as_deref(), expected);
                 Some((Expr::IntLit(v, ty.clone()), ty))
             }
             TokKind::Ident(s) if s == "true" || s == "false" => {
@@ -1086,22 +1076,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Some((Expr::BoolLit(b), Ty::Bool))
             }
-            TokKind::Ident(s) if s == "static_cast" => {
-                self.bump();
-                self.expect(&TokKind::Lt);
-                let ty = self.parse_ty(false)?;
-                self.expect(&TokKind::Gt);
-                self.expect(&TokKind::LParen);
-                let (inner, _) = self.parse_expr(None)?;
-                self.expect(&TokKind::RParen);
-                Some((
-                    Expr::Cast {
-                        expr: Box::new(inner),
-                        ty: ty.clone(),
-                    },
-                    ty,
-                ))
-            }
+            TokKind::Ident(s) if s == "static_cast" => self.parse_static_cast(),
             TokKind::Ident(s) if s == "new" || s == "delete" || s == "nullptr" => {
                 self.err(
                     t.line,
@@ -1112,163 +1087,12 @@ impl<'a> Parser<'a> {
                 None
             }
             TokKind::Ident(s) if s == "std" && self.peek_at(1).kind == TokKind::ColonColon => {
-                let ty = self.parse_ty(false)?;
-                self.expect(&TokKind::LBrace);
-                match &ty {
-                    Ty::I32 | Ty::I64 | Ty::U32 | Ty::U64 | Ty::USize => {
-                        let neg = if self.at(&TokKind::Minus) {
-                            self.bump();
-                            true
-                        } else {
-                            false
-                        };
-                        let val = match self.bump().kind {
-                            TokKind::Int(v, _) => v,
-                            other => {
-                                self.err(
-                                    t.line,
-                                    t.col,
-                                    "E-SYNTAX",
-                                    format!("expected integer literal, found {other:?}"),
-                                );
-                                return None;
-                            }
-                        };
-                        self.expect(&TokKind::RBrace);
-                        // `T{-8}` is `-(T{8})`, as clang and the printers
-                        // spell it, so the IR does not depend on the form.
-                        let lit = Expr::IntLit(val, ty.clone());
-                        let e = if neg {
-                            Expr::Unary {
-                                op: UnOp::Neg,
-                                expr: Box::new(lit),
-                            }
-                        } else {
-                            lit
-                        };
-                        Some((e, ty))
-                    }
-                    Ty::Array(et, _) => {
-                        let mut elems = Vec::new();
-                        while !self.at(&TokKind::RBrace) && !self.at(&TokKind::Eof) {
-                            let (e, _) = self.parse_expr(Some(et))?;
-                            elems.push(self.coerce_rvalue(e, et));
-                            if !self.at(&TokKind::RBrace) {
-                                self.expect(&TokKind::Comma);
-                            }
-                        }
-                        self.expect(&TokKind::RBrace);
-                        Some((
-                            Expr::ArrayLit {
-                                elem_ty: (**et).clone(),
-                                elems,
-                            },
-                            ty,
-                        ))
-                    }
-                    Ty::Vec(et) => {
-                        let mut elems = Vec::new();
-                        while !self.at(&TokKind::RBrace) && !self.at(&TokKind::Eof) {
-                            let (e, _) = self.parse_expr(Some(et))?;
-                            elems.push(self.coerce_rvalue(e, et));
-                            if !self.at(&TokKind::RBrace) {
-                                self.expect(&TokKind::Comma);
-                            }
-                        }
-                        self.expect(&TokKind::RBrace);
-                        Some((
-                            Expr::VecLit {
-                                elem_ty: (**et).clone(),
-                                elems,
-                            },
-                            ty,
-                        ))
-                    }
-                    _ => {
-                        self.err(t.line, t.col, "E-TYPE", "unsupported brace-init type");
-                        None
-                    }
-                }
+                self.parse_std_brace_init(&t)
             }
             TokKind::Ident(name) => {
                 let name = name.clone();
                 self.bump();
-                if self.at(&TokKind::LBrace) && self.structs.contains_key(&name) {
-                    self.bump();
-                    let sdef = self.structs.get(&name).cloned()?;
-                    let mut fields = Vec::new();
-                    let mut idx = 0;
-                    while !self.at(&TokKind::RBrace) && !self.at(&TokKind::Eof) {
-                        let (fname, fty) = if self.at(&TokKind::Dot) {
-                            self.bump();
-                            let fnm = self.expect_ident()?;
-                            self.expect(&TokKind::Eq);
-                            let ft = sdef
-                                .fields
-                                .iter()
-                                .find(|(n, _)| n == &fnm)
-                                .map(|(_, t)| t.clone())
-                                .unwrap_or(Ty::I32);
-                            (fnm, ft)
-                        } else {
-                            let (fnm, ft) = sdef.fields.get(idx).cloned()?;
-                            (fnm, ft)
-                        };
-                        let (val, _) = self.parse_expr(Some(&fty))?;
-                        fields.push((fname, self.coerce_rvalue(val, &fty)));
-                        idx += 1;
-                        if !self.at(&TokKind::RBrace) {
-                            self.expect(&TokKind::Comma);
-                        }
-                    }
-                    self.expect(&TokKind::RBrace);
-                    return Some((
-                        Expr::StructLit {
-                            name: name.clone(),
-                            fields,
-                        },
-                        Ty::Struct(name),
-                    ));
-                }
-                if self.at(&TokKind::LParen) {
-                    self.bump();
-                    let sig = self.fn_sigs.get(&name).cloned();
-                    let mut args = Vec::new();
-                    let mut arg_idx = 0usize;
-                    while !self.at(&TokKind::RParen) && !self.at(&TokKind::Eof) {
-                        let param_ty = sig.as_ref().and_then(|(ps, _)| ps.get(arg_idx)).cloned();
-                        let expr = match &param_ty {
-                            Some(Ty::Ref { inner, is_mut }) => {
-                                let (raw, raw_ty) = self.parse_expr_place()?;
-                                if raw_ty.is_ref() {
-                                    raw
-                                } else {
-                                    Expr::Borrow {
-                                        expr: Box::new(raw),
-                                        is_mut: *is_mut,
-                                    }
-                                }
-                                // Ensure inner used to silence unused warning
-                                .tap_ty(inner)
-                            }
-                            Some(expected_t) => {
-                                let (raw, _) = self.parse_expr(Some(expected_t))?;
-                                self.coerce_rvalue(raw, expected_t)
-                            }
-                            None => self.parse_expr(None)?.0,
-                        };
-                        args.push(expr);
-                        arg_idx += 1;
-                        if !self.at(&TokKind::RParen) {
-                            self.expect(&TokKind::Comma);
-                        }
-                    }
-                    self.expect(&TokKind::RParen);
-                    let ret = sig.map(|(_, r)| r).unwrap_or(Ty::I32);
-                    return Some((Expr::Call { func: name, args }, ret));
-                }
-                let ty = self.locals.get(&name).cloned().unwrap_or(Ty::I32);
-                Some((Expr::Var(name), ty))
+                self.parse_named(name)
             }
             other => {
                 self.err(
@@ -1281,6 +1105,207 @@ impl<'a> Parser<'a> {
             }
         }
     }
+
+    /// `static_cast<T>(e)`, with the `static_cast` token next.
+    fn parse_static_cast(&mut self) -> Option<(Expr, Ty)> {
+        self.bump();
+        self.expect(&TokKind::Lt);
+        let ty = self.parse_ty(false)?;
+        self.expect(&TokKind::Gt);
+        self.expect(&TokKind::LParen);
+        let (inner, _) = self.parse_expr(None)?;
+        self.expect(&TokKind::RParen);
+        Some((
+            Expr::Cast {
+                expr: Box::new(inner),
+                ty: ty.clone(),
+            },
+            ty,
+        ))
+    }
+
+    /// `std::T{...}`: an integer of type `T`, or a `std::array` / `std::vector`
+    /// literal. `at` is the `std` token, for error positions.
+    fn parse_std_brace_init(&mut self, at: &Tok) -> Option<(Expr, Ty)> {
+        let ty = self.parse_ty(false)?;
+        self.expect(&TokKind::LBrace);
+        match &ty {
+            Ty::I32 | Ty::I64 | Ty::U32 | Ty::U64 | Ty::USize => {
+                let e = self.parse_brace_int(at, &ty)?;
+                Some((e, ty))
+            }
+            Ty::Array(et, _) => {
+                let elems = self.parse_brace_elems(et)?;
+                let elem_ty = (**et).clone();
+                Some((Expr::ArrayLit { elem_ty, elems }, ty))
+            }
+            Ty::Vec(et) => {
+                let elems = self.parse_brace_elems(et)?;
+                let elem_ty = (**et).clone();
+                Some((Expr::VecLit { elem_ty, elems }, ty))
+            }
+            _ => {
+                self.err(at.line, at.col, "E-TYPE", "unsupported brace-init type");
+                None
+            }
+        }
+    }
+
+    /// The `[-]N}` of `T{-N}`, after the `{`.
+    fn parse_brace_int(&mut self, at: &Tok, ty: &Ty) -> Option<Expr> {
+        let neg = self.at(&TokKind::Minus);
+        if neg {
+            self.bump();
+        }
+        let val = match self.bump().kind {
+            TokKind::Int(v, _) => v,
+            other => {
+                self.err(
+                    at.line,
+                    at.col,
+                    "E-SYNTAX",
+                    format!("expected integer literal, found {other:?}"),
+                );
+                return None;
+            }
+        };
+        self.expect(&TokKind::RBrace);
+        // `T{-8}` is `-(T{8})`, as clang and the printers
+        // spell it, so the IR does not depend on the form.
+        let lit = Expr::IntLit(val, ty.clone());
+        Some(if neg {
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr: Box::new(lit),
+            }
+        } else {
+            lit
+        })
+    }
+
+    /// The comma-separated elements and closing `}` of a container literal,
+    /// each coerced to `et`.
+    fn parse_brace_elems(&mut self, et: &Ty) -> Option<Vec<Expr>> {
+        let mut elems = Vec::new();
+        while !self.at(&TokKind::RBrace) && !self.at(&TokKind::Eof) {
+            let (e, _) = self.parse_expr(Some(et))?;
+            elems.push(self.coerce_rvalue(e, et));
+            if !self.at(&TokKind::RBrace) {
+                self.expect(&TokKind::Comma);
+            }
+        }
+        self.expect(&TokKind::RBrace);
+        Some(elems)
+    }
+
+    /// What follows an identifier `name` (already consumed): a struct
+    /// literal, a call, or a variable.
+    fn parse_named(&mut self, name: String) -> Option<(Expr, Ty)> {
+        if self.at(&TokKind::LBrace) && self.structs.contains_key(&name) {
+            self.bump();
+            return self.parse_struct_lit(name);
+        }
+        if self.at(&TokKind::LParen) {
+            self.bump();
+            return self.parse_call(name);
+        }
+        let ty = self.locals.get(&name).cloned().unwrap_or(Ty::I32);
+        Some((Expr::Var(name), ty))
+    }
+
+    /// `S{a, .f = b}` after the `{`.
+    fn parse_struct_lit(&mut self, name: String) -> Option<(Expr, Ty)> {
+        let sdef = self.structs.get(&name).cloned()?;
+        let mut fields = Vec::new();
+        let mut idx = 0;
+        while !self.at(&TokKind::RBrace) && !self.at(&TokKind::Eof) {
+            let (fname, fty) = if self.at(&TokKind::Dot) {
+                self.bump();
+                let fnm = self.expect_ident()?;
+                self.expect(&TokKind::Eq);
+                let ft = sdef
+                    .fields
+                    .iter()
+                    .find(|(n, _)| n == &fnm)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(Ty::I32);
+                (fnm, ft)
+            } else {
+                sdef.fields.get(idx).cloned()?
+            };
+            let (val, _) = self.parse_expr(Some(&fty))?;
+            fields.push((fname, self.coerce_rvalue(val, &fty)));
+            idx += 1;
+            if !self.at(&TokKind::RBrace) {
+                self.expect(&TokKind::Comma);
+            }
+        }
+        self.expect(&TokKind::RBrace);
+        Some((
+            Expr::StructLit {
+                name: name.clone(),
+                fields,
+            },
+            Ty::Struct(name),
+        ))
+    }
+
+    /// `f(args)` after the `(`; arguments follow the callee's parameter types
+    /// where its signature is known.
+    fn parse_call(&mut self, name: String) -> Option<(Expr, Ty)> {
+        let sig = self.fn_sigs.get(&name).cloned();
+        let mut args = Vec::new();
+        let mut arg_idx = 0usize;
+        while !self.at(&TokKind::RParen) && !self.at(&TokKind::Eof) {
+            let param_ty = sig.as_ref().and_then(|(ps, _)| ps.get(arg_idx)).cloned();
+            args.push(self.parse_call_arg(param_ty.as_ref())?);
+            arg_idx += 1;
+            if !self.at(&TokKind::RParen) {
+                self.expect(&TokKind::Comma);
+            }
+        }
+        self.expect(&TokKind::RParen);
+        let ret = sig.map(|(_, r)| r).unwrap_or(Ty::I32);
+        Some((Expr::Call { func: name, args }, ret))
+    }
+
+    /// One call argument: a reference parameter borrows its place (unless the
+    /// place is already a reference), any other parameter is coerced.
+    fn parse_call_arg(&mut self, param_ty: Option<&Ty>) -> Option<Expr> {
+        match param_ty {
+            Some(Ty::Ref { is_mut, .. }) => {
+                let (raw, raw_ty) = self.parse_expr_place()?;
+                Some(if raw_ty.is_ref() {
+                    raw
+                } else {
+                    Expr::Borrow {
+                        expr: Box::new(raw),
+                        is_mut: *is_mut,
+                    }
+                })
+            }
+            Some(expected_t) => {
+                let (raw, _) = self.parse_expr(Some(expected_t))?;
+                Some(self.coerce_rvalue(raw, expected_t))
+            }
+            None => Some(self.parse_expr(None)?.0),
+        }
+    }
+}
+
+/// The type of an integer literal from its suffix, or the expected integer
+/// type for an unsuffixed literal (`int` otherwise).
+fn int_literal_ty(suffix: Option<&str>, expected: Option<&Ty>) -> Ty {
+    match suffix {
+        Some("LL") | Some("L") => Ty::I64,
+        Some("U") => Ty::U32,
+        Some("ULL") | Some("UL") => match expected {
+            Some(Ty::USize) => Ty::USize,
+            _ => Ty::U64,
+        },
+        Some("UZ") => Ty::USize,
+        _ => expected.filter(|e| e.is_int()).cloned().unwrap_or(Ty::I32),
+    }
 }
 
 fn is_place(expr: &Expr) -> bool {
@@ -1288,14 +1313,4 @@ fn is_place(expr: &Expr) -> bool {
         expr,
         Expr::Var(_) | Expr::Deref(_) | Expr::Field { .. } | Expr::Index { .. }
     )
-}
-
-trait TapTy {
-    fn tap_ty(self, _ty: &Ty) -> Self;
-}
-
-impl TapTy for Expr {
-    fn tap_ty(self, _ty: &Ty) -> Self {
-        self
-    }
 }
