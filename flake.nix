@@ -43,20 +43,46 @@
       # program built against the binary-cached llvmPackages_21.
       cxxRegularize = import ./nix/cxx-regularize.nix { inherit pkgs; };
       cxxRegularizeBin = "${cxxRegularize}/bin/cxx-regularize";
-      charybdis = pkgs.rustPlatform.buildRustPackage {
-        pname = "charybdis";
-        version = "0.1.0";
-        src = pkgs.lib.cleanSource ./.;
-        cargoLock.lockFile = ./Cargo.lock;
-        nativeCheckInputs = [
-          pkgs.clang
-        ];
-        # The rewriting tool's tests (crates/charybdis-cxx/tests) run it.
-        env.CHARYBDIS_CXX_REGULARIZE = cxxRegularizeBin;
-        env.C_TESTSUITE = "${c-testsuite}/tests/single-exec";
-        env.BZIP2_SRC = "${bzip2-src}";
-        env.ZLIB_SRC = "${zlib-src}";
-      };
+      # The workspace with the test tools in its environment. `extra` adds
+      # what one derivation does on top of building it.
+      charybdisWith =
+        extra:
+        pkgs.rustPlatform.buildRustPackage (
+          {
+            pname = "charybdis";
+            version = "0.1.0";
+            src = pkgs.lib.cleanSource ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            nativeCheckInputs = [
+              pkgs.clang
+            ];
+            # The rewriting tool's tests (crates/charybdis-cxx/tests) run it.
+            env.CHARYBDIS_CXX_REGULARIZE = cxxRegularizeBin;
+            env.C_TESTSUITE = "${c-testsuite}/tests/single-exec";
+            env.BZIP2_SRC = "${bzip2-src}";
+            env.ZLIB_SRC = "${zlib-src}";
+          }
+          // extra
+        );
+      # The package. Its tests run in the shards below, not in its build.
+      charybdis = charybdisWith { doCheck = false; };
+      # The whole test suite in three shards that together select every
+      # test (nextest filtersets; a shard that selects nothing fails), so CI
+      # builds them on separate runners: the two longest test binaries alone
+      # take most of an hour on one runner. `nix flake check` builds all
+      # three.
+      # No spaces: the hook splits cargoTestFlags on whitespace.
+      heavyTests = "binary_id(charybdis-cxx::regularize)|binary_id(charybdis-cxx::cxx_ledger)";
+      testShard =
+        name: filterset:
+        charybdisWith {
+          pname = "charybdis-${name}";
+          useNextest = true;
+          cargoTestFlags = [
+            "-E"
+            filterset
+          ];
+        };
       scyllaPkg = import ./nix/scylla.nix {
         inherit pkgs;
         scylla-src = scylla;
@@ -95,6 +121,9 @@
       checks.${system} = {
         build = charybdis;
         cxx-regularize = cxxRegularize;
+        tests = testShard "tests" "!(${heavyTests})";
+        tests-regularize = testShard "tests-regularize" "binary_id(charybdis-cxx::regularize)";
+        tests-cxx-ledger = testShard "tests-cxx-ledger" "binary_id(charybdis-cxx::cxx_ledger)";
       };
 
       devShells.${system} = {
