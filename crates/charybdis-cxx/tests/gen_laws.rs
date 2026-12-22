@@ -70,7 +70,7 @@ fn prop_l2() {
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                while let Some(seed) = claim_seed(&next, n, &failures) {
+                std::iter::from_fn(|| claim_seed(&next, n, &failures)).for_each(|seed| {
                     let dir = root.join(format!("seed{seed}"));
                     let _ = std::fs::remove_dir_all(&dir);
                     match gen::law_l2(seed, &dir) {
@@ -86,7 +86,7 @@ fn prop_l2() {
                         }
                         Err(e) => failures.lock().unwrap().push(e),
                     }
-                }
+                });
             });
         }
     });

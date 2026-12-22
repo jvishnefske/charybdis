@@ -45,7 +45,7 @@ pub fn print_ty(ty: &Ty) -> String {
 struct Rust;
 
 impl Dialect for Rust {
-    const INDENT: &'static str = "    ";
+    const INDENT: &str = "    ";
     const PRIMS: PrimNames = PrimNames {
         i32: "i32",
         i64: "i64",

@@ -42,7 +42,7 @@ pub fn print_ty(ty: &Ty) -> String {
 struct Cxx;
 
 impl Dialect for Cxx {
-    const INDENT: &'static str = "  ";
+    const INDENT: &str = "  ";
     const PRIMS: PrimNames = PrimNames {
         i32: "std::int32_t",
         i64: "std::int64_t",

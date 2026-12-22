@@ -20,7 +20,7 @@ pub(crate) struct PrimNames {
 /// The language-specific parts of printing a [`crate::slice_ir::Program`].
 pub(crate) trait Dialect {
     /// One level of indentation.
-    const INDENT: &'static str;
+    const INDENT: &str;
     /// Primitive type names.
     const PRIMS: PrimNames;
 
