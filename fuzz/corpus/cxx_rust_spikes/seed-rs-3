@@ -1,0 +1,38 @@
+#[derive(Clone, Copy)]
+struct Ring {
+    buf: [i32; 8],
+    head: usize,
+    len: usize,
+}
+
+fn ring_push(r: &mut Ring, val: i32) {
+    let pos: usize = ((r.head + r.len) % 8usize);
+    r.buf[pos] = val;
+    if (r.len < 8usize) {
+        r.len = (r.len + 1usize);
+    } else {
+        r.head = ((r.head + 1usize) % 8usize);
+    }
+}
+
+fn ring_sum(r: &Ring) -> i32 {
+    let mut acc: i32 = 0i32;
+    for i in 0usize..r.len {
+        let idx: usize = ((r.head + i) % 8usize);
+        acc = (acc + r.buf[idx]);
+    }
+    return acc;
+}
+
+fn slice_main() -> i32 {
+    let mut r: Ring = Ring { buf: [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32], head: 0usize, len: 0usize };
+    for i in 0usize..12usize {
+        ring_push(&mut r, (((i + 1usize) * 5usize) as i32));
+    }
+    println!("{}", ring_sum(&r));
+    return 0i32;
+}
+
+fn main() {
+    std::process::exit(slice_main());
+}
