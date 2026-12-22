@@ -5,6 +5,7 @@ pub mod clang_spike;
 pub mod cxx_printer;
 pub mod q1_probe;
 pub mod rd_parser;
+pub mod runner;
 pub mod rust_codec;
 pub mod slice_ir;
 

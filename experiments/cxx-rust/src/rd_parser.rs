@@ -1123,13 +1123,7 @@ impl<'a> Parser<'a> {
                             false
                         };
                         let val = match self.bump().kind {
-                            TokKind::Int(v, _) => {
-                                if neg {
-                                    -v
-                                } else {
-                                    v
-                                }
-                            }
+                            TokKind::Int(v, _) => v,
                             other => {
                                 self.err(
                                     t.line,
@@ -1141,7 +1135,18 @@ impl<'a> Parser<'a> {
                             }
                         };
                         self.expect(&TokKind::RBrace);
-                        Some((Expr::IntLit(val, ty.clone()), ty))
+                        // `T{-8}` is `-(T{8})`, as clang and the printers
+                        // spell it, so the IR does not depend on the form.
+                        let lit = Expr::IntLit(val, ty.clone());
+                        let e = if neg {
+                            Expr::Unary {
+                                op: UnOp::Neg,
+                                expr: Box::new(lit),
+                            }
+                        } else {
+                            lit
+                        };
+                        Some((e, ty))
                     }
                     Ty::Array(et, _) => {
                         let mut elems = Vec::new();
