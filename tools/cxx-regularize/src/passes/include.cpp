@@ -1226,7 +1226,8 @@ private:
       const bool Exact = W->getType().getCanonicalType().getUnqualifiedType() == FC;
       std::string T;
       if (const std::optional<llvm::APSInt> V = cxxr::literalValue(A, S.Ctx); V && !Exact) {
-        const llvm::APSInt Conv(V->extOrTrunc(S.Ctx.getIntWidth(F)), F->isUnsignedIntegerType());
+        llvm::APSInt Conv = V->extOrTrunc(S.Ctx.getIntWidth(F));
+        Conv.setIsUnsigned(F->isUnsignedIntegerType());
         if (const std::optional<std::string> L = cxxr::spellLiteral(Conv, F, S.Ctx)) {
           T = *L;
         }
