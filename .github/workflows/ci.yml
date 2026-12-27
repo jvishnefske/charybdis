@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review re-runs the checks, including the SonarCloud scan,
+    # when a draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,13 +33,68 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      # The C++ rewriter the suite runs, built with gcov instrumentation, so
+      # the same suite measures tools/cxx-regularize too.
+      - run: nix develop .#cxx-regularize -c ./scripts/cxx-tool-coverage.sh build
       # The floor is the measured line coverage rounded down; it only
-      # ratchets up. See scripts/coverage.sh.
-      - run: nix develop -c ./scripts/coverage.sh
+      # ratchets up. See scripts/coverage.sh. Writes lcov.info.
+      - run: >
+          nix develop -c env
+          CHARYBDIS_CXX_REGULARIZE="$PWD/target/cxx-coverage/cxx-regularize"
+          ./scripts/coverage.sh | tee coverage-rust.txt
+      # Writes coverage-cxx.xml from the counts the suite left.
+      - run: nix develop .#cxx-regularize -c ./scripts/cxx-tool-coverage.sh report | tee coverage-cxx.txt
+      # Both totals as annotations on the run.
+      - run: |
+          echo "::notice title=Rust coverage::$(grep '^TOTAL' coverage-rust.txt | tr -s ' ')"
+          echo "::notice title=C++ coverage (tools/cxx-regularize)::$(grep '^lines:' coverage-cxx.txt)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            coverage-cxx.xml
+          if-no-files-found: error
+
+  # CI analysis, so SonarCloud gets the coverage reports (automatic analysis
+  # cannot import them). Needs the SONAR_TOKEN secret and automatic analysis
+  # turned off. Scope and report paths: sonar-project.properties.
+  sonar:
+    name: sonarcloud scan
+    needs: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history for blame and new-code detection
+          persist-credentials: false
+      # The Rust analyzer runs clippy.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+      - name: Check for the SonarCloud token
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::SONAR_TOKEN secret is not set; SonarCloud can't receive this analysis."
+            exit 1
+          fi
+      - name: SonarCloud scan
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   format:
     name: Format

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks that .sonarcloud.properties partitions the repository: every tracked
+# Checks that sonar-project.properties partitions the repository: every tracked
 # file lies under exactly one entry of sonar.sources or sonar.tests, so no file
 # drops out of SonarCloud analysis and none is analysed twice. Run from
 # anywhere inside the repository.
@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.." || exit 1
 # the backslash-continued lines of the properties file.
 entries() {
   local prop=$1
-  sed -e ':a' -e '/\\$/N; s/\\\n//; ta' .sonarcloud.properties |
+  sed -e ':a' -e '/\\$/N; s/\\\n//; ta' sonar-project.properties |
     sed -n "s/^${prop}=//p" | tr ',' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' |
     sed '/^$/d'
 }

@@ -3,3 +3,6 @@
 /result-*
 *.profraw
 /out
+/lcov.info
+/coverage-cxx.xml
+/coverage-*.txt
