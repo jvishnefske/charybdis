@@ -130,10 +130,16 @@
         # Fast shell: everything except Scylla. CI gates run here.
         default = pkgs.mkShell (shellEnv // { packages = devPackages; });
         # Building tools/cxx-regularize by hand (cmake -G Ninja, see
-        # scripts/cxx-tool-lint.sh): its compiler, LLVM and clang libraries,
-        # clang-format and clang-tidy.
+        # scripts/cxx-tool-lint.sh and scripts/cxx-tool-coverage.sh): its
+        # compiler, LLVM and clang libraries, clang-format and clang-tidy, and
+        # gcovr with the llvm-cov of the same release, which reads the gcov
+        # data that clang's --coverage writes.
         cxx-regularize = cxxRegularize.overrideAttrs (old: {
-          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.llvmPackages_21.clang-tools ];
+          nativeBuildInputs = old.nativeBuildInputs ++ [
+            pkgs.llvmPackages_21.clang-tools
+            pkgs.llvmPackages_21.llvm
+            pkgs.gcovr
+          ];
         });
         # Full shell: adds the Scylla executable for the end-to-end ledger.
         e2e = pkgs.mkShell (
