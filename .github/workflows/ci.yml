@@ -45,9 +45,13 @@ jobs:
       - run: >
           nix develop -c env
           CHARYBDIS_CXX_REGULARIZE="$PWD/target/cxx-coverage/cxx-regularize"
-          ./scripts/coverage.sh
+          ./scripts/coverage.sh | tee coverage-rust.txt
       # Writes coverage-cxx.xml from the counts the suite left.
-      - run: nix develop .#cxx-regularize -c ./scripts/cxx-tool-coverage.sh report
+      - run: nix develop .#cxx-regularize -c ./scripts/cxx-tool-coverage.sh report | tee coverage-cxx.txt
+      # Both totals as annotations on the run.
+      - run: |
+          echo "::notice title=Rust coverage::$(grep '^TOTAL' coverage-rust.txt | tr -s ' ')"
+          echo "::notice title=C++ coverage (tools/cxx-regularize)::$(grep '^lines:' coverage-cxx.txt)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
