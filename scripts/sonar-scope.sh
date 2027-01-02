@@ -77,25 +77,32 @@ matches() {
   return 1
 }
 
-# Prints the number of entries of one set that hold the file, or 0 when
-# that set's exclusions drop it. Arguments: the file, the name of the
-# entries array, the name of the exclusions array.
-kept_by() {
+# Print the number of entries of main code (sonar.sources) or test code
+# (sonar.tests) that hold the file named by the argument, or 0 when that
+# set's exclusions drop it.
+kept_as_main() {
   local file=$1
-  local -n roots=$2
-  local -n excluded=$3
-  if [[ ${#excluded[@]} -gt 0 ]] && matches "$file" "${excluded[@]}"; then
+  if [[ ${#main_excluded[@]} -gt 0 ]] && matches "$file" "${main_excluded[@]}"; then
     echo 0
   else
-    covering "$file" "${roots[@]}"
+    covering "$file" "${sources[@]}"
+  fi
+}
+
+kept_as_test() {
+  local file=$1
+  if [[ ${#test_excluded[@]} -gt 0 ]] && matches "$file" "${test_excluded[@]}"; then
+    echo 0
+  else
+    covering "$file" "${tests[@]}"
   fi
 }
 
 count=0
 while IFS= read -r file; do
   count=$((count + 1))
-  in_main=$(kept_by "$file" sources main_excluded)
-  in_test=$(kept_by "$file" tests test_excluded)
+  in_main=$(kept_as_main "$file")
+  in_test=$(kept_as_test "$file")
   if [[ $in_main -gt 1 || $in_test -gt 1 ]]; then
     echo "sonar-scope: $file is under more than one entry of the same set" >&2
     status=1
